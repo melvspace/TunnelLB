@@ -22,6 +22,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+mod assignment;
 mod backends;
 mod cleanup;
 mod conditions;

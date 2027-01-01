@@ -84,10 +84,10 @@ pub fn validate_server(server: &Server, nodes: &[Node], allow_private: bool) -> 
         }
     }
 
-    if !(range.start..=range.end).any(|p| p != spec.ssh.port && !reserved.contains(&p)) {
-        return Err(server_error(
-            "controlPortRange contains no port outside SSH and reservedPorts",
-        ));
+    let available = |port| port != spec.ssh.port && !reserved.contains(&port);
+
+    if !(range.start..=range.end).any(|port| range.accepts(port, true, available)) {
+        return Err(ValidationError::NoControlPair.into());
     }
 
     Ok(address)

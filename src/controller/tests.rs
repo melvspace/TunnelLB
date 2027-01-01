@@ -33,6 +33,7 @@ const TENANT: &str = "application";
 mod backends;
 mod conditions;
 mod diagnostics;
+mod recovery;
 mod reservations;
 mod selectors;
 mod telemetry;
@@ -712,7 +713,7 @@ async fn persisted_removing_record_cannot_resume_apply_when_service_reverts() {
             move |body| {
                 assert_eq!(body["status"]["conditions"][0]["reason"], "Reconfiguring");
                 assert_eq!(body["status"]["conditions"][0]["status"], "False");
-                assert!(body["status"].get("loadBalancer").is_none());
+                assert_eq!(body["status"]["loadBalancer"]["ingress"], json!([]));
                 response
             },
         ));

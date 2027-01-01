@@ -184,7 +184,18 @@ fn server_control_range_and_reservations_are_checked() {
         end: 65535,
     };
 
+    assert!(matches!(
+        validate_server(&m, &[], false)
+            .unwrap_err()
+            .downcast_ref::<ValidationError>(),
+        Some(ValidationError::NoControlPair),
+    ));
+    m.spec.control_port_range.start = 65534;
     assert!(validate_server(&m, &[], false).is_ok());
+
+    m.spec.control_port_range.start = 65533;
+    m.spec.reserved_ports.push(65534);
+    assert!(validate_server(&m, &[], false).is_err());
 }
 
 #[test]

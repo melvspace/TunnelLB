@@ -1,5 +1,5 @@
 use super::*;
-use crate::{controller::service::server_permitted, validation};
+use crate::{controller::assignment::server_permitted, validation};
 
 const REGION: &str = "topology.kubernetes.io/region";
 const SELECTOR: &str = "tunnellb.io/server-selector";

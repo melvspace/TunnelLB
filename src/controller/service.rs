@@ -1,26 +1,22 @@
 use crate::{
-    api::{CLASS, Publication, SERVICE_UID_LABEL, Server, ServiceRequest},
+    api::{CLASS, Publication, SERVICE_UID_LABEL, Server},
     jobs,
     store::PublicationRecord,
     validation,
 };
 use anyhow::{Context as _, Result};
-use k8s_openapi::api::{
-    apps::v1::Deployment,
-    core::v1::{Namespace, Node, Service},
-};
+use k8s_openapi::api::core::v1::{Namespace, Node, Service};
 use kube::{Api, ResourceExt, api::ListParams, runtime::controller::Action};
-use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
+use std::sync::Arc;
 
 use super::{
     Context, ReconcileError,
+    assignment::{Assignments, candidate_address},
     backends::verified_backends,
-    cleanup::{
-        cleanup_publication, cleanup_publications, terminate_connector, terminate_connectors,
-    },
+    cleanup::{cleanup_publications, terminate_connectors},
     conditions::{patch_condition, published_ips, service_condition},
     kubernetes::{force_delete, has_finalizer, set_finalizer},
-    publication::{connector_matches, ensure_publication, publication_hash, publication_id},
+    publication::{ensure_publication, publication_hash, publication_id},
     reservation::ReservationConflict,
 };
 
@@ -74,7 +70,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     let namespace = service.namespace().context("Service namespace missing")?;
     let uid = service.uid().context("Service UID missing")?;
     let services: Api<Service> = Api::namespaced(context.client.clone(), &namespace);
-    let mut records = context
+    let records = context
         .store
         .records(&format!("{SERVICE_UID_LABEL}={uid}"))
         .await?;
@@ -117,20 +113,14 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
         return Ok(());
     }
 
-    if records.iter().any(|r| r.removing) {
-        for record in records.iter().filter(|r| r.removing) {
-            cleanup_publication(record, context, false).await?;
+    let mut assignments = Assignments::resume(records, context).await;
+
+    if assignments.reconfiguring && assignments.records.is_empty() {
+        if let Some(error) = assignments.cleanup_error {
+            return Err(error);
         }
 
-        return service_condition(
-            service,
-            context,
-            false,
-            "Reconfiguring",
-            "Finishing committed cleanup before creating a replacement publication.",
-            None,
-        )
-        .await;
+        return reconfiguring(service, context, &[]).await;
     }
 
     if !has_finalizer(service) {
@@ -145,7 +135,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     let request = match validation::service_request(service, &ns) {
         Ok(request) => request,
         Err(error) => {
-            terminate_connectors(&records, context).await?;
+            terminate_connectors(&assignments.records, context).await?;
 
             return service_condition(
                 service,
@@ -153,7 +143,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
                 false,
                 "InvalidService",
                 &error.to_string(),
-                Some(published_ips(&records)),
+                Some(published_ips(&assignments.records)),
             )
             .await;
         }
@@ -169,7 +159,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             Err(error)
         }
         Err(error) => {
-            terminate_connectors(&records, context).await?;
+            terminate_connectors(&assignments.records, context).await?;
 
             return service_condition(
                 service,
@@ -177,7 +167,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
                 false,
                 "BackendNotVerified",
                 &error.to_string(),
-                Some(published_ips(&records)),
+                Some(published_ips(&assignments.records)),
             )
             .await;
         }
@@ -194,18 +184,30 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
         .await?
         .items;
 
-    if !reconcile_assignments(
-        service,
-        &mut records,
-        &request,
-        &servers,
-        &nodes,
-        unavailable,
-        context,
-    )
-    .await?
-    {
-        return Ok(());
+    assignments
+        .reconcile(&request, &servers, &nodes, unavailable, context)
+        .await?;
+
+    let mut records = assignments.records;
+
+    if (unavailable || records.is_empty()) && assignments.reconfiguring {
+        if let Some(error) = assignments.cleanup_error {
+            return Err(error);
+        }
+
+        return reconfiguring(service, context, &records).await;
+    }
+
+    if unavailable && let Some((reason, message)) = assignments.diagnostic {
+        return service_condition(
+            service,
+            context,
+            false,
+            reason,
+            message,
+            Some(published_ips(&records)),
+        )
+        .await;
     }
 
     let requested = usize::from(request.replicas);
@@ -225,30 +227,30 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
         }
     };
 
+    let mut conflict = None;
+    let mut candidates = Vec::new();
+
     for server in &servers {
-        if records.len() >= requested {
+        if let Some(address) = candidate_address(server, &servers, &request, &nodes, context)? {
+            candidates.push((server, address));
+        }
+    }
+
+    for &(server, address) in &candidates {
+        if records.len() >= requested || assignments.reconfiguring {
             break;
         }
 
-        if server.status.as_ref().is_none_or(|s| s.phase != "Ready")
-            || duplicate_address(server, &servers)
-            || records
-                .iter()
-                .any(|r| r.publication.server_uid == server.uid().unwrap_or_default())
+        if records
+            .iter()
+            .any(|record| server.metadata.uid.as_ref() == Some(&record.publication.server_uid))
         {
             continue;
         }
 
-        let Some(address) = eligible_address(
-            server,
-            &request,
-            &nodes,
-            context.config.allow_private_servers,
-        ) else {
-            continue;
-        };
         let server_uid = server.uid().context("Server UID missing")?;
         let id = publication_id(&uid, &server_uid);
+
         let control_port = match context
             .store
             .allocate_unpublished(server, &request, &id)
@@ -284,9 +286,13 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     }
 
     let mut ready = records.len() == requested;
-    let mut conflict = None;
     let mut failure = None;
+
     for record in &mut records {
+        if assignments.paused.contains(&record.publication.id) {
+            continue;
+        }
+
         let server = servers
             .iter()
             .find(|m| m.uid().as_deref() == Some(record.publication.server_uid.as_str()))
@@ -322,6 +328,26 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
                 },
             },
         }
+    }
+
+    if let Some(error) = assignments.cleanup_error {
+        return Err(error);
+    }
+
+    if assignments.reconfiguring {
+        return reconfiguring(service, context, &records).await;
+    }
+
+    if let Some((reason, message)) = assignments.diagnostic {
+        return service_condition(
+            service,
+            context,
+            false,
+            reason,
+            message,
+            Some(published_ips(&records)),
+        )
+        .await;
     }
 
     if let Some(error) = failure {
@@ -381,150 +407,6 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     .await
 }
 
-// Return false while an existing assignment is being revoked or suspended.
-async fn reconcile_assignments(
-    service: &Service,
-    records: &mut [PublicationRecord],
-    request: &ServiceRequest,
-    servers: &[Server],
-    nodes: &[Node],
-    unavailable: bool,
-    context: &Context,
-) -> Result<bool> {
-    // Existing selections persist unless an explicit selector excludes them.
-    let mut removing = false;
-    let mut address_conflict = false;
-    for record in records.iter() {
-        let server = servers
-            .iter()
-            .find(|m| m.uid().as_deref() == Some(record.publication.server_uid.as_str()));
-        let eligible = server.and_then(|m| {
-            eligible_address(m, request, nodes, context.config.allow_private_servers)
-        }) == Some(record.publication.server_address);
-        let duplicate = server.is_some_and(|m| duplicate_address(m, servers));
-
-        if !eligible || !same_allocation(&record.publication.service, request) {
-            removing = true;
-            cleanup_publication(record, context, false).await?;
-        } else if duplicate || (unavailable && record.publication.service.ports != request.ports) {
-            // A duplicate suspends this assignment without surrendering its lease.
-            // Only an unchanged, verified destination may survive unavailability.
-            address_conflict |= duplicate;
-            terminate_connector(&record.publication, context).await?;
-        } else if unavailable {
-            let deployment = context
-                .api::<Deployment>()
-                .get_opt(&record.publication.id)
-                .await?;
-
-            // Desired fields may have been saved immediately before a crash.
-            // Unavailability must not preserve a still-running older template.
-            if !deployment
-                .as_ref()
-                .is_some_and(|d| connector_matches(d, &record.config_hash))
-            {
-                terminate_connector(&record.publication, context).await?;
-            }
-        }
-    }
-
-    if removing {
-        service_condition(
-            service,
-            context,
-            false,
-            "Reconfiguring",
-            "Stopping the previous publication before changing its destination or assignment.",
-            None,
-        )
-        .await?;
-
-        return Ok(false);
-    }
-
-    if address_conflict {
-        service_condition(
-            service,
-            context,
-            false,
-            "AddressConflict",
-            "An assigned Server shares its address; connectors are stopped and assignments retained.",
-            Some(published_ips(records)),
-        )
-        .await?;
-
-        return Ok(false);
-    }
-
-    let requested = usize::from(request.replicas);
-
-    if records.len() > requested {
-        records.sort_by_key(|r| r.publication.server_name.clone());
-        for record in &records[requested..] {
-            cleanup_publication(record, context, false).await?;
-        }
-
-        service_condition(
-            service,
-            context,
-            false,
-            "Reconfiguring",
-            "Removing surplus edge publications.",
-            None,
-        )
-        .await?;
-
-        return Ok(false);
-    }
-
-    Ok(true)
-}
-
-fn same_allocation(previous: &ServiceRequest, next: &ServiceRequest) -> bool {
-    let bindings = |request: &ServiceRequest| {
-        request
-            .ports
-            .iter()
-            .map(|port| (port.protocol, port.port))
-            .collect::<BTreeSet<_>>()
-    };
-    previous.cluster_ip == next.cluster_ip
-        && previous.selector == next.selector
-        && bindings(previous) == bindings(next)
-}
-
-fn eligible_address(
-    server: &Server,
-    request: &ServiceRequest,
-    nodes: &[Node],
-    allow_private: bool,
-) -> Option<Ipv4Addr> {
-    if !server_permitted(server, request) || server.metadata.deletion_timestamp.is_some() {
-        return None;
-    }
-
-    validation::validate_server(server, nodes, allow_private).ok()
-}
-
-fn duplicate_address(server: &Server, servers: &[Server]) -> bool {
-    servers
-        .iter()
-        .filter(|other| other.spec.address == server.spec.address)
-        .count()
-        > 1
-}
-
-pub(super) fn server_permitted(server: &Server, service: &ServiceRequest) -> bool {
-    (server.spec.allowed_namespaces.is_empty()
-        || server.spec.allowed_namespaces.contains(&service.namespace))
-        && (service.servers.is_empty() || service.servers.contains(&server.name_any()))
-        && (service.pool.is_none() || server.spec.pool == service.pool)
-        && service
-            .server_selector
-            .as_ref()
-            .is_none_or(|selector| selector.matches(server.labels()))
-}
-
 async fn detach_service(
     services: &Api<Service>,
     service: &Service,
@@ -551,6 +433,22 @@ async fn detach_service(
     }
 
     set_finalizer(services, service, false).await
+}
+
+async fn reconfiguring(
+    service: &Service,
+    context: &Context,
+    records: &[PublicationRecord],
+) -> Result<()> {
+    service_condition(
+        service,
+        context,
+        false,
+        "Reconfiguring",
+        "Finishing cleanup before creating a replacement publication.",
+        Some(published_ips(records)),
+    )
+    .await
 }
 
 pub(super) fn needs_reconciliation(service: &Service) -> bool {

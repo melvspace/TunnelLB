@@ -86,14 +86,12 @@ pub(super) async fn server_inner(server: &Server, context: &Context) -> Result<(
     ) {
         Ok(address) => address,
         Err(error) => {
-            return server_status(
-                server,
-                context,
-                "Invalid",
-                "InvalidServer",
-                &error.to_string(),
-            )
-            .await;
+            let reason = match error.downcast_ref::<validation::ValidationError>() {
+                Some(validation::ValidationError::NoControlPair) => "ControlPortsExhausted",
+                _ => "InvalidServer",
+            };
+
+            return server_status(server, context, "Invalid", reason, &error.to_string()).await;
         }
     };
     // Duplicate addresses would give two independent ledgers authority over the

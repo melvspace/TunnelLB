@@ -125,18 +125,33 @@ fi
     );
     script.push_str(
         r#"
+installed_digest=
+if [ -e "$owned/unit.sha256" ] || [ -L "$owned/unit.sha256" ]; then
+    plain_file "$owned/unit.sha256"
+    installed_digest=$(cat "$owned/unit.sha256")
+fi
 if [ -e "$unitfile" ] || [ -L "$unitfile" ]; then
-    if [ -e "$owned/unit.sha256" ] || [ -L "$owned/unit.sha256" ]; then check_template; else
-        plain_file "$unitfile"; cmp -s "$stage/unit" "$unitfile" || fail unit-owner
+    plain_file "$unitfile"
+    if ! cmp -s "$stage/unit" "$unitfile"; then
+        check_template
     fi
 fi
+[ ! -e "/etc/systemd/system/$template.d" ] && [ ! -L "/etc/systemd/system/$template.d" ] || fail unit-owner
 if [ ! -f "$unitfile" ] || ! cmp -s "$stage/unit" "$unitfile"; then
     install -o root -g root -m 0644 "$stage/unit" "$unitfile.new"
     mv -fT "$unitfile.new" "$unitfile"
-    systemctl daemon-reload
+    installed_digest=
 fi
-sha256sum "$unitfile" | cut -d' ' -f1 > "$owned/unit.sha256.new"
-mv -fT "$owned/unit.sha256.new" "$owned/unit.sha256"
+# If an earlier attempt stopped after the rename, the file already matches
+# the requested template, but systemd may still have the old unit loaded.
+if [ "$installed_digest" != "$unit_digest" ]; then
+    sync "$unitfile" /etc/systemd/system
+    systemctl daemon-reload
+    printf '%s\n' "$unit_digest" > "$stage/unit.sha256"
+    sync "$stage/unit.sha256"
+    mv -fT "$stage/unit.sha256" "$owned/unit.sha256"
+fi
+sync "$owned/unit.sha256" "$owned"
 printf 'TUNNELLB_OK\n'
 "#,
     );

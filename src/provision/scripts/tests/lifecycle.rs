@@ -228,3 +228,34 @@ fn apply_waits_for_the_enrolled_template_before_committing_a_generation() {
     host.success(apply_script(&request).unwrap());
     assert!(host.active(&request).exists());
 }
+
+#[test]
+fn interrupted_template_rename_reloads_only_the_exact_expected_unit() {
+    let host = TestHost::new();
+    let request = request(Operation::Enroll);
+    host.enroll(&request);
+    let template = host.path("systemd/tunnellb-server-uid@.service");
+    let marker = host.path("state/server-uid/unit.sha256");
+    let installed = std::fs::read(&template).unwrap();
+    let earlier = digest(b"earlier version");
+    std::fs::write(&marker, &earlier).unwrap();
+    std::fs::write(&template, b"unrelated edit").unwrap();
+
+    host.failure(
+        enroll_script(&request, None, AMD64_SHA256).unwrap(),
+        "unit-owner",
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), earlier);
+
+    std::fs::write(&template, &installed).unwrap();
+    std::fs::write(host.path("commands"), "").unwrap();
+    host.enroll(&request);
+    host.enroll(&request);
+
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        digest(&installed),
+    );
+    let commands = std::fs::read_to_string(host.path("commands")).unwrap();
+    assert_eq!(commands.matches("daemon-reload").count(), 1);
+}

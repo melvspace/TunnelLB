@@ -299,7 +299,7 @@ pub(super) fn connector_matches(deployment: &Deployment, hash: &str) -> bool {
             .as_ref()
             .and_then(|spec| spec.template.metadata.as_ref())
             .and_then(|metadata| metadata.annotations.as_ref())
-            .and_then(|annotations| annotations.get("tunnellb.io/config-hash"))
+            .and_then(|annotations| annotations.get(resources::CONFIG_HASH_ANNOTATION))
             .map(String::as_str)
             == Some(hash)
 }

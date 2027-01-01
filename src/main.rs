@@ -12,7 +12,6 @@ use kube::CustomResourceExt;
 use tracing_subscriber::EnvFilter;
 use tunnellb::{api::Server, connector, controller, provision};
 
-const DEFAULT_READY_PATH: &str = "/tmp/tunnellb-ready";
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_RESULT_BYTES: usize = 4096;
 const WORKER_FAILURE: &str = "SSH worker failed";
@@ -39,12 +38,12 @@ enum Command {
         config: PathBuf,
         #[arg(long, default_value = tunnellb::metrics::DEFAULT_ADDRESS)]
         metrics_address: std::net::SocketAddr,
-        #[arg(long, default_value = DEFAULT_READY_PATH)]
+        #[arg(long, default_value = connector::READY_PATH)]
         ready: PathBuf,
     },
     /// Check the connector's health marker.
     Ready {
-        #[arg(long, default_value = DEFAULT_READY_PATH)]
+        #[arg(long, default_value = connector::READY_PATH)]
         path: PathBuf,
     },
     /// Perform one bounded SSH operation and write its termination result.
@@ -403,13 +402,13 @@ mod tests {
         else {
             panic!("wrong subcommand");
         };
-        assert_eq!(ready, Path::new(DEFAULT_READY_PATH));
+        assert_eq!(ready, Path::new("/tmp/tunnellb-ready"));
         assert_eq!(metrics_address.to_string(), "127.0.0.1:9090");
         let Command::Ready { path } = Cli::try_parse_from(["tunnellb", "ready"]).unwrap().command
         else {
             panic!("wrong subcommand");
         };
-        assert_eq!(path, Path::new(DEFAULT_READY_PATH));
+        assert_eq!(path, Path::new("/tmp/tunnellb-ready"));
     }
 
     #[test]

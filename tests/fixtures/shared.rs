@@ -90,7 +90,8 @@ pub(super) fn run() -> Result<()> {
         );
         b.traffic(18180, 18181, false)
     };
-    let binary_before = text(b.env.docker(&["sha256sum", "/opt/tunnellb/0.71.1/frps"])?)?;
+    let binary = format!("/opt/tunnellb/{}/frps", tunnellb::transport::FRP_VERSION);
+    let binary_before = text(b.env.docker(&["sha256sum", &binary])?)?;
     a.env
         .kubectl(&["delete", "server", &a.server, "--wait=false"])?;
     wait_for(
@@ -117,7 +118,7 @@ pub(super) fn run() -> Result<()> {
         "deleting A replaced B's connector"
     );
     ensure!(
-        text(b.env.docker(&["sha256sum", "/opt/tunnellb/0.71.1/frps"])?)? == binary_before,
+        text(b.env.docker(&["sha256sum", &binary])?)? == binary_before,
         "deleting A changed the shared binary"
     );
 
@@ -201,11 +202,7 @@ pub(super) fn run() -> Result<()> {
     retired(&a, &uid_c)?;
     retired(&b, &uid_b)?;
     unchanged_key(&a)?;
-    a.env.docker(&[
-        "test",
-        "-x",
-        &format!("/opt/tunnellb/{}/frps", tunnellb::transport::FRP_VERSION),
-    ])?;
+    a.env.docker(&["test", "-x", &binary])?;
     a.success = true;
     b.success = true;
     eprintln!("e2e: shared-host regression passed and Kubernetes resources cleaned");

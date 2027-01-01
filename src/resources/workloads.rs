@@ -9,10 +9,13 @@ use k8s_openapi::{
     apimachinery::pkg::apis::meta::v1::ObjectMeta,
 };
 
-use crate::api::{BackendPort, Publication};
+use crate::{
+    api::{BackendPort, Publication},
+    connector::{ALIVE_PATH, READY_PATH},
+};
 
 use super::{
-    ResourceOptions, metadata,
+    CONFIG_HASH_ANNOTATION, ResourceOptions, metadata,
     pod::{
         container, guard_container, marker_probe, pod_spec, secret_volume, tmp_mount, tmp_volume,
         volume_mount,
@@ -20,7 +23,6 @@ use super::{
     publication_labels, selector, ssh_labels,
 };
 
-const CONFIG_HASH_ANNOTATION: &str = "tunnellb.io/config-hash";
 const HEALTH_ANNOTATION: &str = "tunnellb.io/health-checks";
 
 /// The Deployment and its NetworkPolicy both use the publication ID as their name.
@@ -53,10 +55,10 @@ pub fn connector_deployment(
         container_port: i32::from(options.metrics_address.port()),
         ..Default::default()
     }]);
-    connector.readiness_probe = Some(marker_probe("/tmp/tunnellb-ready", 2, 2, 3));
+    connector.readiness_probe = Some(marker_probe(READY_PATH, 2, 2, 3));
     // The wrapper refreshes its own heartbeat during reconnection. Remote
     // availability therefore changes readiness without causing restart loops.
-    connector.liveness_probe = Some(marker_probe("/tmp/tunnellb-alive", 10, 10, 6));
+    connector.liveness_probe = Some(marker_probe(ALIVE_PATH, 10, 10, 6));
     let guard = guard_container(
         &["guard", "--config", "/etc/tunnellb/guard.json"],
         mounts,

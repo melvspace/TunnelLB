@@ -18,6 +18,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 
 use crate::api::{MANAGED_LABEL, PUBLICATION_LABEL, Publication, SERVER_LABEL, SERVICE_UID_LABEL};
 
+pub(crate) const CONFIG_HASH_ANNOTATION: &str = "tunnellb.io/config-hash";
 const SSH_JOB_LABEL: &str = "tunnellb.io/ssh-job";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

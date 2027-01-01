@@ -36,6 +36,44 @@ impl Store {
         self.allocate_lease(server, request, id, None).await
     }
 
+    /// Probe a spare Server using the real allocation rules. No alternate
+    /// lease may be written until the old reservation has been revoked.
+    pub(crate) async fn can_allocate(
+        &self,
+        server: &Server,
+        request: &ServiceRequest,
+        id: &str,
+    ) -> Result<bool> {
+        if self.get_record(id).await?.is_some() {
+            return Ok(false);
+        }
+
+        let uid = server
+            .metadata
+            .uid
+            .as_deref()
+            .context("missing Server UID")?;
+        let mut ledger = self.ledger_snapshot(uid).await?.unwrap_or_default();
+
+        match ledger.allocate_unpublished(id, request, server) {
+            Ok(_) => Ok(true),
+            Err(error) if error.is::<crate::allocation::AllocationConflict>() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn ledger_snapshot(&self, server_uid: &str) -> Result<Option<Ledger>> {
+        let labels = server_labels("allocation", server_uid)?;
+        let name = server_state_name("ports", server_uid);
+        let Some(object) = self.config_maps().get_opt(&name).await? else {
+            return Ok(None);
+        };
+        self.check_owned(&object.metadata, &name, &labels)?;
+        resource_version(&object.metadata)?;
+
+        read_ledger(&object).map(Some)
+    }
+
     /// Read local exclusions without reserving a second control port. The host
     /// arbitrates these numbers against reservations from other controllers.
     pub async fn control_exclusions(
@@ -44,16 +82,10 @@ impl Store {
         publication: &Publication,
     ) -> Result<Vec<u16>> {
         validate_id(&publication.id)?;
-        let labels = server_labels("allocation", &publication.server_uid)?;
-        let name = server_state_name("ports", &publication.server_uid);
-        let object = self
-            .config_maps()
-            .get_opt(&name)
+        self.ledger_snapshot(&publication.server_uid)
             .await?
-            .context("publication allocation ledger is missing")?;
-        self.check_owned(&object.metadata, &name, &labels)?;
-        resource_version(&object.metadata)?;
-        read_ledger(&object)?.control_exclusions(server, publication)
+            .context("publication allocation ledger is missing")?
+            .control_exclusions(server, publication)
     }
 
     /// Persist a host-selected control using the publication's previous control

@@ -217,3 +217,56 @@ async fn unpublished_cas_retry_rechecks_records_and_preserves_concurrent_reserva
         assert!(queue.lock().unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn spare_capacity_check_observes_leases_and_policy_without_writing() {
+    let request = record().publication.service;
+    let url = path("configmaps", &server_state_name("ports", "server-uid"));
+
+    for case in [
+        "available",
+        "occupied",
+        "reserved",
+        "fragmented",
+        "ssh",
+        "corrupt",
+    ] {
+        let mut server = server();
+        let mut ledger = Ledger::default();
+        let mut other = request.clone();
+        other.uid = "other".into();
+
+        match case {
+            "occupied" => {
+                ledger.allocate(OTHER_ID, &other, &server).unwrap();
+            }
+            "reserved" => server.spec.reserved_ports.push(443),
+            "fragmented" => {
+                server.spec.control_port_range.end = 20002;
+                server.spec.reserved_ports.push(20001);
+            }
+            "ssh" => server.spec.ssh.port = 443,
+            _ => {}
+        }
+
+        let mut object = json!(ledger_object(&ledger, "3"));
+
+        if case == "corrupt" {
+            object["data"]["ledger.json"] = json!("{");
+        }
+
+        let (store, queue) = mock(vec![
+            Exchange::missing("GET", &path("configmaps", ID)),
+            Exchange::reply("GET", &url, 200, object),
+        ]);
+        let result = store.can_allocate(&server, &request, ID).await;
+
+        if case == "corrupt" {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap(), case == "available", "{case}");
+        }
+
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}

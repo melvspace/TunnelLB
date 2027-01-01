@@ -841,3 +841,85 @@ async fn connector_revocation_continues_after_an_api_error_on_a_sibling() {
     assert!(result.is_err());
     assert!(queue.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn conflict_only_releases_a_provisional_publication_for_an_available_spare() {
+    use crate::{
+        controller::reservation::ReservationConflict,
+        provision::{AllocationOutcome, Outcome},
+    };
+
+    for scenario in ["known-conflict", "reserved", "spare"] {
+        let (context, _) = mock(vec![]);
+        let mut current = record();
+        current.published = false;
+        current.reserved = false;
+        current.applied_hash = None;
+        current.credential_generation = Some(crate::transport::credential_generation(
+            "synthetic-certificate",
+        ));
+        current.config_hash = publication_hash(&current.publication, &context.resources).unwrap();
+        let mut spare = current.clone();
+        spare.publication.server_uid = "spare".into();
+        spare.publication.id = publication_id("service-uid", "spare");
+        spare.server_spec.address = "1.1.1.1".into();
+        let mut server = assigned_server(&spare);
+        server.metadata.name = Some("alternate".into());
+
+        if scenario == "reserved" {
+            server.spec.reserved_ports.push(443);
+        }
+
+        let service = service();
+        let mut exchanges = ready_backend(
+            &current,
+            &service,
+            &[assigned_server(&current), server.clone()],
+        );
+
+        if scenario != "known-conflict" {
+            let hash = hex::encode(Sha256::digest("spare"));
+            let ledger_name = format!("ports-{}", &hash[..20]);
+
+            for name in [&spare.publication.id, &ledger_name] {
+                exchanges.push(Exchange::reply(
+                    "GET",
+                    path("configmaps", name),
+                    404,
+                    status(404),
+                ));
+            }
+        }
+
+        exchanges.extend(publication_reads(&current, false));
+        exchanges.push(ledger(&current));
+        exchanges.extend(worker_response(
+            Operation::Reserve,
+            Some(&current),
+            Some(Ok(Outcome {
+                known_hosts: "verified".into(),
+                fingerprint: "SHA256:verified".into(),
+                architecture: "amd64".into(),
+                allocation: Some(AllocationOutcome::PortConflict { port: 443 }),
+            })),
+        ));
+
+        if scenario == "spare" {
+            exchanges.extend(mark_removing(&current, 200));
+            exchanges.extend(connector_termination(&current, true, true));
+        }
+
+        exchanges.push(condition(&service, "PortConflict", false));
+        let (context, queue) = mock(exchanges);
+
+        if scenario == "known-conflict" {
+            context
+                .conflicts
+                .remember(&spare.publication, &server, ReservationConflict::Port(443));
+        }
+
+        service_inner(&service, &context).await.unwrap();
+
+        assert!(queue.lock().unwrap().is_empty(), "{scenario}");
+    }
+}

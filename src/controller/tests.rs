@@ -746,6 +746,14 @@ fn worker_job(
     record: Option<&PublicationRecord>,
     failure: Option<&str>,
 ) -> Vec<Exchange> {
+    worker_response(operation, record, failure.map(Err))
+}
+
+fn worker_response(
+    operation: Operation,
+    record: Option<&PublicationRecord>,
+    response: Option<Result<crate::provision::Outcome, &str>>,
+) -> Vec<Exchange> {
     let mut exchanges = vec![Exchange::get(path("jobs", ""), list("Job", vec![]))];
 
     for resource in ["jobs", "secrets", "networkpolicies"] {
@@ -763,7 +771,7 @@ fn worker_job(
         let saved = saved.clone();
         let publication = record.map(|r| r.publication.clone());
         let generation = record.and_then(|r| r.credential_generation.clone());
-        let failed = failure.is_some();
+        let completed = response.as_ref().map(Result::is_ok);
         exchanges.push(Exchange::inspect(
             "POST",
             path(resource, ""),
@@ -787,9 +795,11 @@ fn worker_job(
                 body["metadata"]["uid"] = format!("{resource}-uid").into();
                 body["metadata"]["resourceVersion"] = "10".into();
 
-                if resource == "jobs" && failed {
+                if resource == "jobs" && let Some(succeeded) = completed {
                     body["status"] = json!({"conditions": [{
-                        "type": "Failed", "status": "True", "reason": "BackoffLimitExceeded",
+                        "type": if succeeded { "Complete" } else { "Failed" },
+                        "status": "True",
+                        "reason": if succeeded { "SuccessCriteriaMet" } else { "BackoffLimitExceeded" },
                         "message": "REMOTE_SECRET_SENTINEL",
                     }]});
                 }
@@ -823,11 +833,16 @@ fn worker_job(
         ));
     }
 
-    if let Some(failure) = failure {
+    if let Some(response) = response {
+        let (exit_code, message) = match response {
+            Ok(outcome) => (0, serde_json::to_string(&outcome).unwrap()),
+            Err(failure) => (1, failure.to_owned()),
+        };
+
         // Both selectors may return the same Pod; retain its actual Job identity.
         for _ in 0..2 {
             let saved = saved.clone();
-            let failure = failure.to_owned();
+            let message = message.clone();
             exchanges.push(Exchange::inspect("GET", path("pods", ""), 200, move |_| {
                 let saved = saved.lock().unwrap();
                 let job = &saved["jobs"];
@@ -844,13 +859,13 @@ fn worker_job(
                             }],
                         },
                         "status": {
-                            "phase": "Failed",
+                            "phase": if exit_code == 0 { "Succeeded" } else { "Failed" },
                             "message": "REMOTE_SECRET_SENTINEL",
                             "containerStatuses": [{
                                 "name": "ssh-worker", "image": "tunnellb:test", "imageID": "",
                                 "ready": false, "restartCount": 0,
                                 "state": {"terminated": {
-                                    "exitCode": 1, "message": failure,
+                                    "exitCode": exit_code, "message": message,
                                     "reason": "REMOTE_SECRET_SENTINEL",
                                 }},
                             }],

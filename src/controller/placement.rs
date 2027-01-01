@@ -84,6 +84,8 @@ impl Placement {
                 placement.conflict = Some(*reason);
 
                 if fallback && record.provisional() {
+                    // One verified spare can replace at most one replica.
+                    fallback = false;
                     context
                         .conflicts
                         .remember(&record.publication, server, *reason);
@@ -129,8 +131,6 @@ impl Placement {
             return Ok(false);
         }
 
-        let mut fallback = false;
-
         for server in servers {
             if records
                 .iter()
@@ -143,16 +143,23 @@ impl Placement {
                 continue;
             };
 
-            if records.len() >= requested {
-                return Ok(automatic);
-            }
-
             let server_uid = server.uid().context("Server UID missing")?;
             let id = publication_id(&request.uid, &server_uid);
 
             if let Some(reason) = context.conflicts.active(&id, server, request) {
                 self.conflict = Some(reason);
-                fallback = automatic;
+                continue;
+            }
+
+            if records.len() >= requested {
+                if !automatic {
+                    break;
+                }
+
+                if context.store.can_allocate(server, request, &id).await? {
+                    return Ok(true);
+                }
+
                 continue;
             }
 
@@ -162,10 +169,7 @@ impl Placement {
                 .await
             {
                 Ok(port) => port,
-                Err(error) if error.is::<crate::allocation::AllocationConflict>() => {
-                    fallback = automatic;
-                    continue;
-                }
+                Err(error) if error.is::<crate::allocation::AllocationConflict>() => continue,
                 Err(error) => return Err(error),
             };
             let publication = Publication {
@@ -193,7 +197,7 @@ impl Placement {
             records.push(record);
         }
 
-        Ok(fallback)
+        Ok(false)
     }
 }
 

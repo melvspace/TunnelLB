@@ -203,13 +203,11 @@ pub(super) async fn ensure_publication(
             failure = Some(error);
         }
         State::Complete(_) => {
-            record.applied_hash = Some(record.config_hash.clone());
-            context.store.save_record(record).await?;
+            if !applied {
+                record.applied_hash = Some(record.config_hash.clone());
+                context.store.save_record(record).await?;
+            }
         }
-    }
-
-    if record.applied_hash.as_ref() != Some(&record.config_hash) {
-        return Ok(false);
     }
 
     let config = transport::client_config(&publication, &credentials)?;
@@ -245,15 +243,15 @@ pub(super) async fn ensure_publication(
     );
     apply_owned(&deployments, &deployment).await?;
     let healthy = deployments
-        .get(&publication.id)
-        .await
-        .is_ok_and(|d| deployment_ready(&d));
+        .get_opt(&publication.id)
+        .await?
+        .as_ref()
+        .is_some_and(deployment_ready);
 
-    if healthy {
+    if healthy && !record.published {
         record.published = true;
+        context.store.save_record(record).await?;
     }
-
-    context.store.save_record(record).await?;
 
     if let Some(error) = failure {
         return Err(error.into());

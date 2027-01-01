@@ -134,13 +134,10 @@ fn healthy_connector(record: &PublicationRecord) -> Vec<Exchange> {
         ));
     }
 
-    exchanges.extend([
-        Exchange::get(
-            path("deployments", id),
-            json!({"status": {"availableReplicas": 1, "updatedReplicas": 1}}),
-        ),
-        Exchange::get(path("configmaps", id), record_object(record)),
-    ]);
+    exchanges.push(Exchange::get(
+        path("deployments", id),
+        json!({"status": {"availableReplicas": 1, "updatedReplicas": 1}}),
+    ));
     exchanges
 }
 
@@ -549,11 +546,20 @@ async fn healthy_publications_reconcile_remote_rules_and_preserve_connectors_on_
         let server = assigned_server(&record);
         let mut exchanges = publication_reads(&record, true);
         exchanges.remove(0);
-        exchanges.extend(worker_job(
+        let response = match failure {
+            Some(message) => Err(message),
+            None => Ok(crate::provision::Outcome {
+                known_hosts: "verified".into(),
+                fingerprint: "SHA256:verified".into(),
+                architecture: "amd64".into(),
+                allocation: None,
+            }),
+        };
+        exchanges.extend(worker_response(
             Operation::Apply,
             Some(&record),
-            // Exercise both successful and failed remote rule repairs.
-            failure,
+            Some(response),
+            None,
         ));
         exchanges.extend(healthy_connector(&record));
         let (context, queue) = mock(exchanges);
@@ -926,5 +932,34 @@ async fn conflict_only_releases_a_provisional_publication_for_an_available_spare
         service_inner(&service, &context).await.unwrap();
 
         assert!(queue.lock().unwrap().is_empty(), "{scenario}");
+    }
+}
+
+#[tokio::test]
+async fn connector_observation_distinguishes_absence_from_an_api_failure() {
+    for code in [404, 503] {
+        let mut record = record();
+        record.credential_generation = Some(crate::transport::credential_generation(
+            "synthetic-certificate",
+        ));
+        let server = assigned_server(&record);
+        let mut exchanges = publication_reads(&record, true);
+        exchanges.remove(0);
+        exchanges.extend(worker_job(Operation::Apply, Some(&record), None));
+        exchanges.extend(healthy_connector(&record));
+        let deployment = exchanges.pop().unwrap();
+        exchanges.push(Exchange::reply("GET", deployment.path, code, status(code)));
+        let (context, queue) = mock(exchanges);
+        let result =
+            ensure_publication(&mut record, &server, crate::jobs::Checks::Once, &context).await;
+
+        if code == 404 {
+            assert!(!result.unwrap());
+        } else {
+            assert!(result.unwrap_err().is::<kube::Error>());
+        }
+
+        assert!(record.published);
+        assert!(queue.lock().unwrap().is_empty());
     }
 }

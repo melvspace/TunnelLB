@@ -31,7 +31,8 @@ impl Run {
             app: format!("{name}-app"),
             operator: format!("{name}-system"),
             server: format!("{name}-edge"),
-            image_tag: env::var("TUNNELLB_E2E_IMAGE_TAG").unwrap_or_else(|_| "0.1.0".into()),
+            image_tag: env::var("TUNNELLB_E2E_IMAGE_TAG")
+                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into()),
             installed: false,
             resources_created: false,
             success: false,

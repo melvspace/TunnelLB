@@ -43,6 +43,7 @@ fn real_cluster_lifecycle() -> Result<()> {
     run.traffic(18080, 18081, false)?;
     run.guard()?;
     run.lifecycle()?;
+    run.recovery()?;
 
     if cluster::enabled("TUNNELLB_E2E_HOLD_BEFORE_DELETE") {
         let resume = run.scratch.path().join("continue");

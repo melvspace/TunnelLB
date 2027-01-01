@@ -4,6 +4,7 @@ use crate::{
     setup::Run,
 };
 use anyhow::{Context, Result, ensure};
+use serde_json::json;
 use std::{
     thread,
     time::{Duration, Instant},
@@ -122,6 +123,95 @@ impl Run {
         Ok(())
     }
 
+    pub(super) fn recovery(&self) -> Result<()> {
+        eprintln!("e2e: policy changes, pinned SSH endpoint and credential recovery");
+        let deployment = self.connector("echo")?;
+        let id = deployment["metadata"]["name"]
+            .as_str()
+            .context("missing connector name")?;
+        let original = self.publication_record(id)?;
+        let publication = &original.publication;
+        let old_generation = original
+            .credential_generation
+            .context("missing generation")?;
+        let metrics = publication
+            .metrics_port()
+            .context("missing FRP metrics port")?;
+        let mut connection = connect(self.env.address, 18080)?;
+        let first = exchange(&mut connection, "before-policy")?;
+        let patch = |spec| {
+            self.env.kubectl(&[
+                "patch",
+                "server",
+                &self.server,
+                "--type=merge",
+                "--patch",
+                &json!({"spec": spec}).to_string(),
+            ])
+        };
+
+        patch(json!({
+            "reservedPorts": [18080, 18081, publication.control_port, metrics],
+            "controlPortRange": {"start": 31000, "end": 31009},
+        }))?;
+        wait_for("updated policy and retained allocation", 60, || {
+            let current = self.publication_record(id)?;
+
+            Ok(current.server_spec.control_port_range.start == 31000
+                && current.publication == *publication)
+        })?;
+        patch(json!({"ssh": {"port": 2222}}))?;
+        wait_for("pinned address drift", 60, || {
+            Ok(
+                self.get(&self.operator, "server", &self.server)?["status"]["reason"]
+                    == "PinnedAddressChanged",
+            )
+        })?;
+        patch(json!({"ssh": {"port": 22}}))?;
+        wait_for("reverified original SSH endpoint", 120, || {
+            Ok(self.get(&self.operator, "server", &self.server)?["status"]["phase"] == "Ready")
+        })?;
+        self.published("echo")?;
+        ensure!(
+            exchange(&mut connection, "after-policy")?["connection_id"] == first["connection_id"],
+            "a port policy or SSH edit interrupted an approved stream",
+        );
+
+        self.env.kubectl(&[
+            "-n",
+            &self.operator,
+            "delete",
+            "secret",
+            &format!("credentials-{id}"),
+        ])?;
+        wait_for("new applied credential generation", 180, || {
+            let current = self.publication_record(id)?;
+            ensure!(
+                current.publication == *publication,
+                "credential loss moved the publication"
+            );
+
+            Ok(current
+                .credential_generation
+                .is_some_and(|generation| generation != old_generation)
+                && current.reserved
+                && current.applied_hash.as_ref() == Some(&current.config_hash))
+        })?;
+        self.published("echo")?;
+        self.env.docker(&[
+            "test",
+            "-f",
+            &format!(
+                "/var/lib/tunnellb/{}/revocations/{id}-{old_generation}",
+                publication.server_uid
+            ),
+        ])?;
+        self.traffic(18080, 18081, false)?;
+        self.traffic(18082, 18083, true)?;
+
+        Ok(())
+    }
+
     pub(super) fn deletion(&self) -> Result<()> {
         eprintln!("e2e: deletion revokes active TCP and removes owned remote files/units");
 
@@ -229,8 +319,11 @@ impl Run {
             )? == uid,
             "terminal Server tombstone was not retained"
         );
-        self.env
-            .docker(&["test", "-x", "/opt/tunnellb/0.71.1/frps"])?;
+        self.env.docker(&[
+            "test",
+            "-x",
+            &format!("/opt/tunnellb/{}/frps", tunnellb::transport::FRP_VERSION),
+        ])?;
 
         ensure!(
             text(

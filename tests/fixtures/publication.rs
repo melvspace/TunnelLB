@@ -209,6 +209,18 @@ impl Run {
         Ok(())
     }
 
+    pub(super) fn publication_record(
+        &self,
+        id: &str,
+    ) -> Result<tunnellb::store::PublicationRecord> {
+        let map = self.get(&self.operator, "configmap", id)?;
+        let record = map["data"]["record.json"]
+            .as_str()
+            .context("publication record missing")?;
+
+        Ok(serde_json::from_str(record)?)
+    }
+
     pub(super) fn connector(&self, service: &str) -> Result<Value> {
         let uid = self.get(&self.app, "service", service)?["metadata"]["uid"]
             .as_str()

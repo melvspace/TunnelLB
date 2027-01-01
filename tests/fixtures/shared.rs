@@ -292,14 +292,8 @@ fn publication(run: &Run) -> Result<Publication> {
     let name = connector["metadata"]["name"]
         .as_str()
         .context("connector name missing")?;
-    let record = run.get(&run.operator, "configmap", name)?;
-    let record: Value = serde_json::from_str(
-        record["data"]["record.json"]
-            .as_str()
-            .context("publication record missing")?,
-    )?;
 
-    Ok(serde_json::from_value(record["publication"].clone())?)
+    Ok(run.publication_record(name)?.publication)
 }
 
 fn reserve_result(run: &Run, service_uid: &str) -> Result<Option<AllocationOutcome>> {

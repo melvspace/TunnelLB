@@ -13,6 +13,14 @@ impl Run {
         wait_for("Server enrollment", 180, || {
             Ok(self.get(&self.operator, "server", &self.server)?["status"]["phase"] == "Ready")
         })?;
+        let server = self.get(&self.operator, "server", &self.server)?;
+        ensure!(
+            server["status"]["hostPinDigest"]
+                .as_str()
+                .is_some_and(|digest| digest.len() == 64)
+                && server["status"]["lastEnrollmentTime"].is_string(),
+            "the Server CRD must persist the host pin identity and enrollment time",
+        );
         let jobs = self.list(
             &self.operator,
             "jobs",

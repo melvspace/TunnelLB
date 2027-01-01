@@ -201,7 +201,11 @@ pub(super) fn run() -> Result<()> {
     retired(&a, &uid_c)?;
     retired(&b, &uid_b)?;
     unchanged_key(&a)?;
-    a.env.docker(&["test", "-x", "/opt/tunnellb/0.71.1/frps"])?;
+    a.env.docker(&[
+        "test",
+        "-x",
+        &format!("/opt/tunnellb/{}/frps", tunnellb::transport::FRP_VERSION),
+    ])?;
     a.success = true;
     b.success = true;
     eprintln!("e2e: shared-host regression passed and Kubernetes resources cleaned");

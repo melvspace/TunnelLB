@@ -1,4 +1,4 @@
-use super::{digest, enroll_script, reserve_script, shell_quote};
+use super::{digest, enroll_script, reserve_script};
 use crate::provision::{
     AllocationOutcome, Request,
     binary::{AMD64_SHA256, ARM64_SHA256},
@@ -12,8 +12,7 @@ impl TestHost {
     pub(super) fn new() -> Self {
         use std::os::unix::fs::PermissionsExt;
 
-        std::fs::create_dir_all("/tmp/codex").unwrap();
-        let directory = tempfile::tempdir_in("/tmp/codex").unwrap();
+        let directory = tempfile::tempdir().unwrap();
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::create_dir(directory.path().join("systemd")).unwrap();
         std::fs::create_dir(directory.path().join("active")).unwrap();
@@ -43,19 +42,18 @@ impl TestHost {
 
         let root = self.0.path();
         let uid = std::fs::metadata(root).unwrap().uid();
-        let mocks = format!(
-            r#"
-test_root={root}
+        let mocks = r#"
+test_root=.
 # System primitives that affect the real host are replaced only in this
 # scratch fixture; the production ownership, fencing and cleanup code runs.
-chown() {{ :; }}
-getent() {{ return 1; }}
-useradd() {{ :; }}
-command() {{
+chown() { :; }
+getent() { return 1; }
+useradd() { :; }
+command() {
     if [ "$*" = "-v ufw" ] && [ -f "$test_root/no-ufw" ]; then return 1; fi
     builtin command "$@"
-}}
-ufw() {{
+}
+ufw() {
     printf '%s\n' "$*" >> "$test_root/firewall-commands"
     case "$*" in
         status)
@@ -68,36 +66,36 @@ ufw() {{
             return 0 ;;
         "allow in from 0.0.0.0/0 to any app "*)
             [ ! -f "$test_root/fail-firewall-open" ] || return 1
-            local profile=${{8}} tag=${{10}}
-            [ "${{#profile}}" -le 64 ] || return 1
+            local profile=${8} tag=${10}
+            [ "${#profile}" -le 64 ] || return 1
             [ -f "$test_root/ufw-apps/$profile" ] || return 1
             printf "ufw allow %s comment '%s'\n" "$profile" "$tag" > "$test_root/ufw-rules/$profile" ;;
         "--force delete allow in from 0.0.0.0/0 to any app "*)
             [ ! -f "$test_root/fail-firewall-close" ] || return 1
-            local profile=${{10}}
+            local profile=${10}
             command rm -f "$test_root/ufw-rules/$profile" ;;
         *) return 1 ;;
     esac
-}}
-ss() {{
+}
+ss() {
     printf '%s\n' "$*" >> "$test_root/socket-probes"
     if [ "$2" = -lntu ]; then
         if [ -f "$test_root/sockets-snapshot" ]; then cat "$test_root/sockets-snapshot"; return; fi
         for socket in "$test_root"/sockets-tcp-* "$test_root"/sockets-udp-*; do
             [ -s "$socket" ] || continue
-            endpoint=${{socket##*/sockets-}}
-            protocol=${{endpoint%-*}}
+            endpoint=${socket##*/sockets-}
+            protocol=${endpoint%-*}
             if [ "$protocol" = tcp ]; then state=LISTEN; else state=UNCONN; fi
-            printf '%s %s 0 0 0.0.0.0:%s *:*\n' "$protocol" "$state" "${{endpoint##*-}}"
+            printf '%s %s 0 0 0.0.0.0:%s *:*\n' "$protocol" "$state" "${endpoint##*-}"
         done
         return 0
     fi
     case "$2" in -lntp) protocol=tcp ;; -lnup) protocol=udp ;; *) return 1 ;; esac
-    sockets="$test_root/sockets-$protocol-${{3##*:}}"
+    sockets="$test_root/sockets-$protocol-${3##*:}"
     if [ -f "$sockets" ]; then cat "$sockets"; fi
-}}
-sleep() {{ :; }}
-sync() {{
+}
+sleep() { :; }
+sync() {
     printf 'sync %s\n' "$*" >> "$test_root/durability"
     if [[ "$1" == *.claim ]] && [ -f "$test_root/fail-claim-sync" ]; then
         command rm -f "$test_root/fail-claim-sync"
@@ -105,12 +103,12 @@ sync() {{
     fi
     if [ "$1" = "$retired" ] && [ -f "$test_root/fail-retired-sync" ]; then return 1; fi
     if [ -f "$test_root/fail-directory-sync" ] && [ "$1" = "$(cat "$test_root/fail-directory-sync")" ]; then return 1; fi
-    if [ -f "$test_root/fail-firewall-profile-sync" ] && [ "$1" = "$test_root/ufw-apps" ] && [ ! -f "${{firewall_file:-}}" ]; then return 1; fi
-}}
-install() {{ command cp -- "${{@: -2:1}}" "${{@: -1}}"; chmod 0755 "${{@: -1}}"; }}
-systemctl() {{
+    if [ -f "$test_root/fail-firewall-profile-sync" ] && [ "$1" = "$test_root/ufw-apps" ] && [ ! -f "${firewall_file:-}" ]; then return 1; fi
+}
+install() { command cp -- "${@: -2:1}" "${@: -1}"; chmod 0755 "${@: -1}"; }
+systemctl() {
     printf '%s\n' "$*" >> "$test_root/commands"
-    local active="$test_root/active/${{unit:-unused}}"
+    local active="$test_root/active/${unit:-unused}"
     case "$1" in
         show)
             case "$3" in
@@ -132,15 +130,15 @@ systemctl() {{
             command rm -f "$active" ;;
         list-units)
             for active in "$test_root/active/"*; do
-                if [[ "${{active##*/}}" == ${{@: -1}} ]]; then printf '%s\n' "${{active##*/}}"; fi
+                if [[ "${active##*/}" == ${@: -1} ]]; then printf '%s\n' "${active##*/}"; fi
             done ;;
         enable|reset-failed|daemon-reload) : ;;
         *) return 1 ;;
     esac
-}}
-rm() {{
-    target=${{@: -1}}
-    if [ "$target" = "${{pub:-}}" ] && [ -f "$test_root/fail-payload-delete" ]; then
+}
+rm() {
+    target=${@: -1}
+    if [ "$target" = "${pub:-}" ] && [ -f "$test_root/fail-payload-delete" ]; then
         command rm -f "$target/owner" "$test_root/fail-payload-delete"
         return 1
     fi
@@ -148,30 +146,24 @@ rm() {{
         command rm -f "$target/owner" "$test_root/fail-owned-delete"
         return 1
     fi
-    if [ "$target" = "$generations/${{publication:-}}" ] && [ -f "$test_root/fail-generation-delete" ]; then
+    if [ "$target" = "$generations/${publication:-}" ] && [ -f "$test_root/fail-generation-delete" ]; then
         command rm -f "$test_root/fail-generation-delete"
         return 1
     fi
     command rm "$@"
-}}
-"#,
-            root = shell_quote(root.to_str().unwrap())
-        );
+}
+"#;
+        // Run from the fixture directory. No temporary path is interpolated
+        // into shell syntax, even if TMPDIR contains spaces or metacharacters.
         let mapped = script
             .replace(AMD64_SHA256, &digest(BINARY))
             .replace(ARM64_SHA256, &digest(BINARY))
-            .replace("/var/lib/tunnellb", self.path("state").to_str().unwrap())
-            .replace("/opt/tunnellb", self.path("opt").to_str().unwrap())
-            .replace(
-                "/etc/systemd/system",
-                self.path("systemd").to_str().unwrap(),
-            )
-            .replace("/run/tunnellb", self.path("lock").to_str().unwrap())
-            .replace(
-                "/etc/ufw/applications.d",
-                self.path("ufw-apps").to_str().unwrap(),
-            )
-            .replace("/etc/ufw", root.to_str().unwrap())
+            .replace("/var/lib/tunnellb", "./state")
+            .replace("/opt/tunnellb", "./opt")
+            .replace("/etc/systemd/system", "./systemd")
+            .replace("/run/tunnellb", "./lock")
+            .replace("/etc/ufw/applications.d", "./ufw-apps")
+            .replace("/etc/ufw", ".")
             .replace(
                 "$(stat -c %u \"$1\")\" = 0",
                 &format!("$(stat -c %u \"$1\")\" = {uid}"),
@@ -179,6 +171,7 @@ rm() {{
             .replacen("\nlock\n", &format!("\n{mocks}\nlock\n"), 1);
 
         std::process::Command::new("bash")
+            .current_dir(root)
             .args(["-c", &mapped])
             .output()
             .unwrap()

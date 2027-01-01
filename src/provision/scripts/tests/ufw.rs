@@ -6,14 +6,11 @@ use super::*;
 fn real_ufw_opens_and_closes_only_publication_ports() {
     use std::os::unix::fs::PermissionsExt;
 
-    std::fs::create_dir_all("/tmp/codex").unwrap();
-    let scratch = tempfile::tempdir_in("/tmp/codex").unwrap();
+    let scratch = tempfile::tempdir().unwrap();
     std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let request = request(Operation::Apply);
-    let prelude = super::super::host::prelude(&request).replace(
-        "/var/lib/tunnellb",
-        scratch.path().join("state").to_str().unwrap(),
-    );
+    let prelude =
+        super::super::host::prelude(&request).replace("/var/lib/tunnellb", "$scratch/state");
     let script = format!(
         "scratch={}\n{SETUP}\n{prelude}\n{EXERCISE}",
         shell_quote(scratch.path().to_str().unwrap())

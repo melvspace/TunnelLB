@@ -98,10 +98,8 @@ fn fixture(directory: &Path) -> Command {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn supervisor_forwards_term_and_int() {
-    fs::create_dir_all("/tmp/codex").unwrap();
-
     for (signal, expected) in [(libc::SIGTERM, "TERM"), (libc::SIGINT, "INT")] {
-        let directory = tempfile::tempdir_in("/tmp/codex").unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let mut child = fixture(directory.path()).spawn().unwrap();
         wait_for_file(&directory.path().join("started")).await;
 
@@ -126,8 +124,7 @@ async fn supervisor_forwards_term_and_int() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn unresponsive_child_is_killed_after_shutdown_deadline() {
-    fs::create_dir_all("/tmp/codex").unwrap();
-    let directory = tempfile::tempdir_in("/tmp/codex").unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
@@ -148,8 +145,7 @@ async fn unresponsive_child_is_killed_after_shutdown_deadline() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn parent_death_kills_frp_even_without_drop_cleanup() {
-    fs::create_dir_all("/tmp/codex").unwrap();
-    let directory = tempfile::tempdir_in("/tmp/codex").unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let mut command = fixture(directory.path());
     command.env("TUNNELLB_TEST_PARENT_DEATH", "1");
     let mut wrapper = command.spawn().unwrap();

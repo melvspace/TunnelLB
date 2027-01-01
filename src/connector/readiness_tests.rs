@@ -116,8 +116,7 @@ fn readiness_fails_closed_on_configuration_mismatch() {
 
 #[test]
 fn markers_are_removed_on_shutdown() {
-    fs::create_dir_all("/tmp/codex").unwrap();
-    let directory = tempfile::tempdir_in("/tmp/codex").unwrap();
+    let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ready");
     let markers = HealthMarkers::new(&path).unwrap();
     markers.refresh(false).unwrap();

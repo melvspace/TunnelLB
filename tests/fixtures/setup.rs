@@ -152,15 +152,7 @@ impl Run {
             }))?;
         }
 
-        let key = self.scratch.path().join("ssh-privatekey");
-        fs::copy(&self.env.key, &key)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
-        }
-
+        // A retained diagnostics directory must never contain a private key.
         self.env.kubectl(&[
             "-n",
             &self.operator,
@@ -169,7 +161,7 @@ impl Run {
             "generic",
             "e2e-ssh",
             "--type=kubernetes.io/ssh-auth",
-            &format!("--from-file=ssh-privatekey={}", key.display()),
+            &format!("--from-file=ssh-privatekey={}", self.env.key.display()),
         ])?;
 
         // Mark before installation so Drop also handles a partially failed release.

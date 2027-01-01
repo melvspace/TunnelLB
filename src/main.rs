@@ -290,8 +290,7 @@ mod tests {
     }
 
     fn scratch() -> tempfile::TempDir {
-        std::fs::create_dir_all("/tmp/codex").unwrap();
-        tempfile::tempdir_in("/tmp/codex").unwrap()
+        tempfile::tempdir().unwrap()
     }
 
     #[test]

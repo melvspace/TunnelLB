@@ -116,11 +116,7 @@ fn cleanup_retries_sync_parents_even_after_entries_have_disappeared() {
         host.enroll(&request);
         host.reserve(&request);
         host.success(apply_script(&request).unwrap());
-        std::fs::write(
-            host.path("fail-directory-sync"),
-            host.path(parent).to_str().unwrap(),
-        )
-        .unwrap();
+        std::fs::write(host.path("fail-directory-sync"), format!("./{parent}")).unwrap();
 
         for _ in 0..2 {
             host.failure(remove_script(&request).unwrap(), "command");

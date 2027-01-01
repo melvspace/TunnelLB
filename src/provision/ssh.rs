@@ -236,8 +236,7 @@ mod tests {
     #[tokio::test]
     async fn ssh_configuration_disables_other_identity_and_trust_sources() {
         let request = request(Operation::Enroll);
-        std::fs::create_dir_all("/tmp/codex").unwrap();
-        let home = tempfile::tempdir_in("/tmp/codex").unwrap();
+        let home = tempfile::tempdir().unwrap();
         let ssh = Ssh {
             request: &request,
             home: home.path(),

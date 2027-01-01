@@ -138,8 +138,7 @@ mod tests {
 
     #[tokio::test]
     async fn private_key_copy_is_mode_0600_and_output_is_bounded() {
-        tokio::fs::create_dir_all("/tmp/codex").await.unwrap();
-        let directory = tempfile::tempdir_in("/tmp/codex").unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let key = directory.path().join("key");
         private_file(&key, b"secret").await.unwrap();
         assert_eq!(
@@ -153,8 +152,7 @@ mod tests {
 
     #[tokio::test]
     async fn process_runner_sends_eof_and_enforces_deadlines_and_output_limits() {
-        tokio::fs::create_dir_all("/tmp/codex").await.unwrap();
-        let home = tempfile::tempdir_in("/tmp/codex").unwrap();
+        let home = tempfile::tempdir().unwrap();
         let result = execute(
             isolated_command("cat", home.path()),
             b"received stdin",

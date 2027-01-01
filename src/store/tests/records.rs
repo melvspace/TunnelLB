@@ -164,3 +164,57 @@ async fn stale_writers_cannot_undo_cleanup_rotate_credentials_or_move_confirmed_
         assert!(queue.lock().unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn rotation_keeps_the_existing_assignment_and_ip_but_requires_a_fresh_reservation() {
+    let mut revoked = record();
+    revoked.published = true;
+    revoked.reserved = true;
+    revoked.rotating_credentials = true;
+    revoked.applied_hash = Some("old".into());
+    revoked.credential_generation = Some("previous".into());
+    let url = path("configmaps", ID);
+    let expected = json!(revoked.publication);
+    let (store, queue) = mock(vec![
+        Exchange::reply("GET", &url, 200, json!(record_object(&revoked, "3"))),
+        Exchange::inspect("PUT", &url, 200, move |body| {
+            assert_eq!(body["metadata"]["resourceVersion"], "3");
+            let next: PublicationRecord =
+                serde_json::from_str(body["data"]["record.json"].as_str().unwrap()).unwrap();
+
+            assert_eq!(json!(next.publication), expected);
+            assert!(next.published);
+            assert!(!next.provisional());
+            assert!(!next.reserved);
+            assert!(!next.rotating_credentials);
+            assert!(next.credential_generation.is_none());
+            assert!(next.applied_hash.is_none());
+
+            body
+        }),
+    ]);
+    store.finish_rotation(&revoked).await.unwrap();
+
+    assert!(queue.lock().unwrap().is_empty());
+
+    for change in ["deletion", "generation", "finished"] {
+        let mut current = revoked.clone();
+
+        match change {
+            "deletion" => current.removing = true,
+            "generation" => current.credential_generation = Some("newer".into()),
+            "finished" => current.rotating_credentials = false,
+            _ => unreachable!(),
+        }
+
+        let (store, queue) = mock(vec![Exchange::reply(
+            "GET",
+            &url,
+            200,
+            json!(record_object(&current, "4")),
+        )]);
+
+        assert!(store.finish_rotation(&revoked).await.is_err(), "{change}");
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}

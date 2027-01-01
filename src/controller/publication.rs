@@ -73,6 +73,13 @@ pub(super) async fn ensure_publication(
         !record.removing,
         "cannot restore a publication committed to removal"
     );
+
+    if record.rotating_credentials {
+        rotate_credentials(record, context).await?;
+
+        return Ok(false);
+    }
+
     let publication = record.publication.clone();
     let deployments: Api<Deployment> = context.api();
     let existing = deployments.get_opt(&publication.id).await?;
@@ -117,20 +124,31 @@ pub(super) async fn ensure_publication(
             && pin.ssh_port == server.spec.ssh.port,
         "pinned address mismatch"
     );
-    let credentials = context.store.credentials(&publication).await?;
-    let generation = transport::credential_generation(&credentials.certificate_pem);
+    let (credentials, generation) = if let Some(generation) = &record.credential_generation {
+        let credentials = context.store.existing_credentials(&publication).await?;
+        let Some(credentials) = credentials.filter(|credentials| {
+            transport::credential_generation(&credentials.certificate_pem) == *generation
+        }) else {
+            // Remove fences the recorded generation even if the Secret is gone.
+            // Never issue a replacement while old credentials can still be used.
+            rotate_credentials(record, context).await?;
 
-    if record.credential_generation.as_ref() != Some(&generation) {
-        ensure!(
-            record.credential_generation.is_none(),
-            "publication credentials changed unexpectedly"
-        );
+            return Ok(false);
+        };
+
+        (credentials, generation.clone())
+    } else {
+        let credentials = context.store.credentials(&publication).await?;
+        let generation = transport::credential_generation(&credentials.certificate_pem);
         record.credential_generation = Some(generation.clone());
         context.store.save_record(record).await?;
-    }
+
+        (credentials, generation)
+    };
 
     if !record.reserved {
-        reserve_publication(record, server, &pin, &generation, context).await?;
+        let granted = allocation_server(record, server);
+        reserve_publication(record, &granted, &pin, &generation, context).await?;
 
         // Reservation may choose a different control port. Use the newly
         // persisted publication on the next pass before constructing Apply.
@@ -341,6 +359,38 @@ pub(super) async fn cleanup_publication(
         context.store.save_record(&removing).await?;
     }
 
+    if !revoke_generation(record, context, abandon).await? {
+        return Ok(false);
+    }
+
+    let publication = &record.publication;
+    context
+        .store
+        .release(&publication.server_uid, &publication.id)
+        .await?;
+    context.store.delete_record(&publication.id).await?;
+
+    Ok(true)
+}
+
+async fn rotate_credentials(record: &mut PublicationRecord, context: &Context) -> Result<()> {
+    if !record.rotating_credentials {
+        record.rotating_credentials = true;
+        context.store.save_record(record).await?;
+    }
+
+    if revoke_generation(record, context, false).await? {
+        context.store.finish_rotation(record).await?;
+    }
+
+    Ok(())
+}
+
+async fn revoke_generation(
+    record: &PublicationRecord,
+    context: &Context,
+    abandon: bool,
+) -> Result<bool> {
     let publication = &record.publication;
 
     if !terminate_connector(publication, context).await? {
@@ -433,12 +483,8 @@ pub(super) async fn cleanup_publication(
         Some(&publication.id),
     )
     .await?;
-    context.store.delete_credentials(&publication.id).await?;
-    context
-        .store
-        .release(&publication.server_uid, &publication.id)
-        .await?;
-    context.store.delete_record(&publication.id).await?;
+    context.store.delete_credentials(publication).await?;
+
     Ok(true)
 }
 

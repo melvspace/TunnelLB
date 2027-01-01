@@ -656,6 +656,33 @@ async fn a_lost_pin_after_enrollment_never_triggers_fresh_discovery() {
 }
 
 #[tokio::test]
+async fn missing_or_replaced_credentials_commit_revocation_before_new_work() {
+    for missing in [true, false] {
+        let mut record = record();
+        let server = assigned_server(&record);
+        let mut exchanges = publication_reads(&record, true);
+        exchanges.remove(0);
+
+        if missing {
+            let credentials_path = exchanges.pop().unwrap().path;
+            exchanges.push(Exchange::reply("GET", credentials_path, 404, status(404)));
+        }
+
+        let mut rotating = record.clone();
+        rotating.rotating_credentials = true;
+        exchanges.extend(save_record(&record, &rotating, 200));
+        exchanges.extend(connector_termination(&record, true, true));
+        let (context, queue) = mock(exchanges);
+        let available = ensure_publication(&mut record, &server, &context)
+            .await
+            .unwrap();
+
+        assert!(!available);
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn uninstall_uses_the_pinned_endpoint_after_an_address_and_port_edit() {
     let mut server = server();
     server.spec.address = "1.1.1.1".into();

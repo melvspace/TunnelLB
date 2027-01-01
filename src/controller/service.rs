@@ -307,6 +307,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             published: false,
             removing: false,
             credential_generation: None,
+            rotating_credentials: false,
             reserved: false,
         };
         context.store.save_record(&record).await?;

@@ -22,7 +22,7 @@ async fn all_deletes_use_object_uid_and_version_and_do_not_retry_conflicts() {
             "publication" => store.delete_record(ID).await,
             "allocation" => store.delete_ledger("server-uid").await,
             "host-pin" => store.delete_pin("server-uid").await,
-            _ => store.delete_credentials(ID).await,
+            _ => store.delete_credentials(&record().publication).await,
         };
         assert!(result.is_err());
         assert!(queue.lock().unwrap().is_empty());
@@ -73,6 +73,36 @@ async fn absent_cleanup_state_is_a_noop_and_delete_not_found_is_successful() {
     store.delete_ledger("server-uid").await.unwrap();
     store.delete_record(ID).await.unwrap();
     store.delete_pin("server-uid").await.unwrap();
-    store.delete_credentials(ID).await.unwrap();
+    store
+        .delete_credentials(&record().publication)
+        .await
+        .unwrap();
     assert!(queue.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn credential_deletion_checks_the_publication_owner() {
+    for label in [SERVER_LABEL, SERVER_UID_LABEL, SERVICE_UID_LABEL] {
+        let mut secret = credential_object();
+        secret
+            .metadata
+            .labels
+            .as_mut()
+            .unwrap()
+            .insert(label.into(), "different".into());
+        let (store, queue) = mock(vec![Exchange::reply(
+            "GET",
+            &path("secrets", &format!("credentials-{ID}")),
+            200,
+            json!(secret),
+        )]);
+
+        assert!(
+            store
+                .delete_credentials(&record().publication)
+                .await
+                .is_err()
+        );
+        assert!(queue.lock().unwrap().is_empty());
+    }
 }

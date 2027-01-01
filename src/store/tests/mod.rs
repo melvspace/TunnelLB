@@ -159,6 +159,7 @@ fn record() -> PublicationRecord {
         reserved: false,
         removing: false,
         credential_generation: None,
+        rotating_credentials: false,
     }
 }
 

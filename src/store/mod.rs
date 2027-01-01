@@ -142,16 +142,6 @@ fn config_map_value<'a>(object: &'a ConfigMap, key: &str) -> Result<&'a str> {
         .with_context(|| format!("state ConfigMap is missing {key}"))
 }
 
-fn required_label<'a>(metadata: &'a ObjectMeta, key: &str) -> Result<&'a str> {
-    metadata
-        .labels
-        .as_ref()
-        .and_then(|labels| labels.get(key))
-        .map(String::as_str)
-        .filter(|value| !value.is_empty())
-        .with_context(|| format!("state object is missing ownership label {key}"))
-}
-
 fn resource_version(metadata: &ObjectMeta) -> Result<&str> {
     metadata
         .resource_version

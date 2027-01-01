@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    MAX_ATTEMPTS, SERVER_UID_LABEL, Store, delete_params, delete_result, has_status, owned_labels,
-    publication_labels, required_label, server_labels, server_state_name, validate_id,
+    MAX_ATTEMPTS, Store, delete_params, delete_result, has_status, publication_labels,
+    server_labels, server_state_name,
 };
 use crate::{
-    api::{PUBLICATION_LABEL, Publication, SERVER_LABEL, SERVICE_UID_LABEL},
+    api::Publication,
     transport::{self, Credentials},
 };
 
@@ -109,6 +109,25 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) async fn existing_credentials(
+        &self,
+        publication: &Publication,
+    ) -> Result<Option<Credentials>> {
+        let labels = publication_labels("credentials", publication)?;
+        let name = format!("credentials-{}", publication.id);
+        let Some(secret) = self.secrets().get_opt(&name).await? else {
+            return Ok(None);
+        };
+        self.check_owned(&secret.metadata, &name, &labels)?;
+
+        ensure!(
+            secret.metadata.deletion_timestamp.is_none(),
+            "publication credentials are being deleted",
+        );
+
+        read_credentials(&secret).map(Some)
+    }
+
     /// Return the persisted winner, including when another instance wins a
     /// create race. Never regenerate malformed or foreign credential state.
     pub async fn credentials(&self, publication: &Publication) -> Result<Credentials> {
@@ -117,10 +136,8 @@ impl Store {
         let api = self.secrets();
 
         for _ in 0..MAX_ATTEMPTS {
-            if let Some(secret) = api.get_opt(&name).await? {
-                self.check_owned(&secret.metadata, &name, &labels)?;
-
-                return read_credentials(&secret);
+            if let Some(credentials) = self.existing_credentials(publication).await? {
+                return Ok(credentials);
             }
 
             let generated = transport::credentials(publication)?;
@@ -156,19 +173,12 @@ impl Store {
         bail!("credentials remained contended after {MAX_ATTEMPTS} attempts")
     }
 
-    pub async fn delete_credentials(&self, id: &str) -> Result<()> {
-        validate_id(id)?;
-        let name = format!("credentials-{id}");
+    pub async fn delete_credentials(&self, publication: &Publication) -> Result<()> {
+        let labels = publication_labels("credentials", publication)?;
+        let name = format!("credentials-{}", publication.id);
         let api = self.secrets();
 
         if let Some(secret) = api.get_opt(&name).await? {
-            let mut labels = owned_labels("credentials");
-            labels.insert(PUBLICATION_LABEL.into(), id.into());
-
-            for key in [SERVER_LABEL, SERVER_UID_LABEL, SERVICE_UID_LABEL] {
-                labels.insert(key.into(), required_label(&secret.metadata, key)?.into());
-            }
-
             self.check_owned(&secret.metadata, &name, &labels)?;
             delete_result(api.delete(&name, &delete_params(&secret.metadata)?).await)?;
         }

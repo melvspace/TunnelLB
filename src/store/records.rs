@@ -27,6 +27,8 @@ pub struct PublicationRecord {
     pub removing: bool,
     #[serde(default)]
     pub credential_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rotating_credentials: bool,
 }
 
 impl PublicationRecord {
@@ -39,6 +41,10 @@ impl PublicationRecord {
         ensure!(
             !self.removing || desired.removing,
             "cannot undo a committed removal",
+        );
+        ensure!(
+            !self.rotating_credentials || desired.rotating_credentials,
+            "cannot cancel a committed credential revocation",
         );
         ensure!(
             self.credential_generation.is_none()
@@ -127,6 +133,37 @@ impl Store {
         }
 
         bail!("publication record remained contended after {MAX_ATTEMPTS} attempts")
+    }
+
+    /// Only a completed remote revocation can reset credential state. Retain
+    /// the assignment, IP and local lease across the switch to a new generation.
+    pub(crate) async fn finish_rotation(&self, revoked: &PublicationRecord) -> Result<()> {
+        let id = &revoked.publication.id;
+        validate_id(id)?;
+        let api = self.config_maps();
+        let mut object = api.get(id).await?;
+        let mut current = self.read_record(&object, Some(id))?;
+        ensure_same_publication_owner(&current.publication, &revoked.publication)?;
+        resource_version(&object.metadata)?;
+        ensure!(
+            !current.removing
+                && current.rotating_credentials
+                && revoked.rotating_credentials
+                && revoked.credential_generation.is_some()
+                && current.credential_generation == revoked.credential_generation,
+            "publication changed during credential revocation",
+        );
+        current.rotating_credentials = false;
+        current.credential_generation = None;
+        current.applied_hash = None;
+        current.reserved = false;
+        object
+            .data
+            .get_or_insert_default()
+            .insert("record.json".into(), serde_json::to_string(&current)?);
+        api.replace(id, &PostParams::default(), &object).await?;
+
+        Ok(())
     }
 
     pub async fn delete_record(&self, id: &str) -> Result<()> {

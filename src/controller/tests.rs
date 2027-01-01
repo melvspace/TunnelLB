@@ -30,6 +30,7 @@ use crate::{
 const OPERATOR: &str = "operator";
 const TENANT: &str = "application";
 
+mod backends;
 mod diagnostics;
 mod reservations;
 mod selectors;
@@ -523,6 +524,12 @@ async fn namespace_revocation_and_unverifiable_routed_endpoints_stop_connectors(
                 format!("/api/v1/namespaces/{TENANT}/pods"),
                 list("Pod", vec![]),
             );
+            let retry = ready_backend(&record, &service, &[assigned_server(&record)]);
+            exchanges.push(retry.into_iter().nth(2).unwrap());
+            exchanges.push(Exchange::get(
+                format!("/api/v1/namespaces/{TENANT}/pods"),
+                list("Pod", vec![]),
+            ));
         }
 
         exchanges.extend(connector_termination(&record, true, true));

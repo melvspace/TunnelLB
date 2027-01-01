@@ -26,6 +26,10 @@ mod tests;
 const SLICE_MANAGER: &str = "endpointslice.kubernetes.io/managed-by";
 const SLICE_SERVICE: &str = "kubernetes.io/service-name";
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct StalePodReference(String);
+
 fn backend_error(message: impl Into<String>) -> anyhow::Error {
     ValidationError::UnsafeBackend(message.into()).into()
 }
@@ -80,8 +84,12 @@ pub fn validate_backends(
         let invalid = |reason: &str| slice_error(slice, reason);
 
         for endpoint in &slice.endpoints {
-            let Some(pod) = validate_endpoint(request, endpoint, &pod_index)
-                .map_err(|e| invalid(&e.to_string()))?
+            let Some(pod) = validate_endpoint(request, endpoint, &pod_index).map_err(|error| {
+                let name = slice.metadata.name.as_deref().unwrap_or("<unnamed>");
+                let message = format!("EndpointSlice {name}: {error}");
+
+                error.context(ValidationError::UnsafeBackend(message))
+            })?
             else {
                 *unavailable
                     .entry("endpoint is not ready".into())
@@ -325,15 +333,13 @@ fn validate_endpoint<'a>(
     }
 
     let pod = *pods.get(name).ok_or_else(|| {
-        backend_error(format!(
+        StalePodReference(format!(
             "referenced Pod {name} is absent; cannot verify its identity"
         ))
     })?;
 
     if pod.metadata.uid.as_deref() != Some(uid) {
-        return Err(backend_error(format!(
-            "targetRef UID does not match Pod {name}"
-        )));
+        return Err(StalePodReference(format!("targetRef UID does not match Pod {name}")).into());
     }
 
     if request

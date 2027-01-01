@@ -11,6 +11,7 @@ mod test_support;
 
 use thiserror::Error;
 
+pub(crate) use backends::StalePodReference;
 pub use backends::validate_backends;
 pub use server::validate_server;
 pub(crate) use server::validate_ssh;

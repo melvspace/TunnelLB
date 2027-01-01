@@ -7,8 +7,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use k8s_openapi::api::{
     apps::v1::Deployment,
-    core::v1::{Namespace, Node, Pod, Service},
-    discovery::v1::EndpointSlice,
+    core::v1::{Namespace, Node, Service},
 };
 use kube::{
     Api, ResourceExt,
@@ -20,6 +19,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
 
 use super::{
     Context, ReconcileError,
+    backends::verified_backends,
     kubernetes::{force_delete, has_finalizer, set_finalizer},
     publication::{
         cleanup_publication, connector_matches, ensure_publication, publication_hash,
@@ -181,39 +181,33 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             .await;
         }
     };
-    // Read the complete set; label selectors alone must not hide manual slices.
-    let slices = Api::<EndpointSlice>::namespaced(context.client.clone(), &namespace)
-        .list(
-            &ListParams::default().labels(&format!("kubernetes.io/service-name={}", request.name)),
-        )
-        .await?;
-    let pods = Api::<Pod>::namespaced(context.client.clone(), &namespace)
-        .list(&ListParams::default())
-        .await?;
-    let backends = validation::validate_backends(&request, service, &slices.items, &pods.items);
-    let unavailable = backends.as_ref().is_err_and(|error| {
-        error
-            .downcast_ref::<validation::ValidationError>()
-            .is_some_and(validation::ValidationError::is_backend_unavailable)
-    });
-
-    if let Err(error) = &backends
-        && !unavailable
-    {
-        for record in &records {
-            terminate_connector(&record.publication, context).await?;
+    let backends = match verified_backends(service, &request, context).await {
+        Ok(ports) => Ok(ports),
+        Err(error) if error.is::<kube::Error>() => return Err(error),
+        Err(error)
+            if error
+                .downcast_ref::<validation::ValidationError>()
+                .is_some_and(validation::ValidationError::is_backend_unavailable) =>
+        {
+            Err(error)
         }
+        Err(error) => {
+            for record in &records {
+                terminate_connector(&record.publication, context).await?;
+            }
 
-        return service_condition(
-            service,
-            context,
-            false,
-            "BackendNotVerified",
-            &error.to_string(),
-            Some(published_ips(&records)),
-        )
-        .await;
-    }
+            return service_condition(
+                service,
+                context,
+                false,
+                "BackendNotVerified",
+                &error.to_string(),
+                Some(published_ips(&records)),
+            )
+            .await;
+        }
+    };
+    let unavailable = backends.is_err();
 
     let mut servers = Api::<Server>::all(context.client.clone())
         .list(&ListParams::default())

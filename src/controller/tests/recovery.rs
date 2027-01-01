@@ -151,3 +151,32 @@ async fn a_corrected_ssh_port_can_repair_a_stale_record_snapshot() {
     assert!(!assignments.reconfiguring);
     assert!(queue.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn unavailable_backends_do_not_hide_failures_to_check_or_stop_the_connector() {
+    for duplicate in [false, true] {
+        let record = record();
+        let server = assigned_server(&record);
+        let mut servers = vec![server.clone()];
+
+        if duplicate {
+            let mut other = server;
+            other.metadata.name = Some("other".into());
+            other.metadata.uid = Some("another-uid".into());
+            servers.push(other);
+        }
+
+        let mut exchanges = unavailable_backend(&record, &servers);
+        exchanges.push(Exchange::reply(
+            "GET",
+            path("deployments", &record.publication.id),
+            503,
+            status(503),
+        ));
+        let (context, queue) = mock(exchanges);
+        let error = service_inner(&service(), &context).await.unwrap_err();
+
+        assert!(error.is::<kube::Error>());
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}

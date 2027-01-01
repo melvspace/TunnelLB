@@ -189,12 +189,14 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
 
     let records = &assignments.records;
 
-    if (unavailable || records.is_empty()) && assignments.reconfiguring {
+    if unavailable || records.is_empty() {
         if let Some(error) = assignments.cleanup_error {
             return Err(error);
         }
 
-        return reconfiguring(service, context, records).await;
+        if assignments.reconfiguring {
+            return reconfiguring(service, context, records).await;
+        }
     }
 
     if unavailable && let Some((reason, message)) = assignments.diagnostic {

@@ -16,13 +16,40 @@ verify_rust() {
 }
 
 verify_helm() {
+  local chart=(tunnellb charts/tunnellb --namespace tunnellb-system)
+  local defaults monitored
+
   # The API server CIDR is an offline validation fixture only.
   helm lint charts/tunnellb --strict \
     --namespace tunnellb-system \
     --set 'networkPolicy.apiServerCIDRs[0]=192.0.2.1/32'
-  helm template tunnellb charts/tunnellb --include-crds \
-    --namespace tunnellb-system \
-    --set 'networkPolicy.apiServerCIDRs[0]=192.0.2.1/32' > /dev/null
+  defaults="$(helm template "${chart[@]}" --include-crds \
+    --set 'networkPolicy.apiServerCIDRs[0]=192.0.2.1/32')"
+  [[ "$(grep -c 'value: "127.0.0.1:9090"' <<< "$defaults")" -eq 2 ]]
+  [[ "$defaults" != *"kind: PodMonitor"* ]]
+
+  monitored="$(helm template "${chart[@]}" \
+    --set createNamespace=false \
+    --set-string image.tag=metrics-test \
+    --set metrics.enabled=true \
+    --set metrics.podMonitor.enabled=true \
+    --set metrics.connectorPort=9191)"
+  [[ "$(grep -c '^kind: PodMonitor$' <<< "$monitored")" -eq 2 ]]
+  [[ "$(grep -c 'key: tunnellb.io/ssh-job' <<< "$monitored")" -eq 2 ]]
+  grep -Fq 'value: "0.0.0.0:9191"' <<< "$monitored"
+
+  if helm template "${chart[@]}" --set metrics.enabled=true \
+    --set-string image.tag=0.3.0 > /dev/null 2>&1; then
+    echo "Expected the chart to reject metrics on unsupported images" >&2
+
+    return 1
+  fi
+
+  if helm template "${chart[@]}" --set metrics.podMonitor.enabled=true > /dev/null 2>&1; then
+    echo "Expected the chart to reject PodMonitors when metrics are disabled" >&2
+
+    return 1
+  fi
 }
 
 if [[ $# -gt 1 ]]; then

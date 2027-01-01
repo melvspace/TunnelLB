@@ -48,3 +48,17 @@ fn restart_gauge_follows_the_latest_live_connector_independent_of_list_order() {
         pods.reverse();
     }
 }
+
+#[tokio::test]
+async fn connector_hash_tracks_the_metrics_listener_address_and_port() {
+    let (context, _) = mock(vec![]);
+    let mut options = context.resources.clone();
+    let publication = record().publication;
+    let original = publication_hash(&publication, &options).unwrap();
+
+    for endpoint in ["127.0.0.1:9090", "0.0.0.0:9191"] {
+        options.metrics_address = endpoint.parse().unwrap();
+
+        assert_ne!(original, publication_hash(&publication, &options).unwrap());
+    }
+}

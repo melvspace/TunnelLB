@@ -69,7 +69,7 @@ spec:
             - name: TUNNELLB_METRICS_ADDRESS
               value: {{ printf "%s:%v" (ternary "0.0.0.0" "127.0.0.1" .Values.metrics.enabled) .Values.metrics.port | quote }}
             - name: TUNNELLB_CONNECTOR_METRICS_ADDRESS
-              value: {{ printf "0.0.0.0:%v" .Values.metrics.connectorPort | quote }}
+              value: {{ printf "%s:%v" (ternary "0.0.0.0" "127.0.0.1" .Values.metrics.enabled) .Values.metrics.connectorPort | quote }}
             - name: RUST_LOG
               value: {{ .Values.logLevel | quote }}
           ports:

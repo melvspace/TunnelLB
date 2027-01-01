@@ -10,7 +10,8 @@
     "networkPolicy",
     "requeueSeconds",
     "allowPrivateServers",
-    "logLevel"
+    "logLevel",
+    "metrics"
   ],
   "properties": {
     "createNamespace": {

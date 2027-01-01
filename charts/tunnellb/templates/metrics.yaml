@@ -27,16 +27,11 @@ kind: NetworkPolicy
 metadata:
   name: tunnellb-metrics-{{ $target }}
   namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "tunnellb.labels" $ | nindent 4 }}
 spec:
   podSelector:
-    {{- if eq $target "controller" }}
-    matchLabels:
-      {{- include "tunnellb.controllerSelector" $ | nindent 6 }}
-    {{- else }}
-    matchExpressions:
-      - key: tunnellb.io/publication
-        operator: Exists
-    {{- end }}
+    {{- include "tunnellb.metricsSelector" (dict "target" $target "root" $) | nindent 4 }}
   policyTypes: [Ingress]
   ingress:
     - from:
@@ -65,14 +60,7 @@ metadata:
     {{- end }}
 spec:
   selector:
-    {{- if eq $target "controller" }}
-    matchLabels:
-      {{- include "tunnellb.controllerSelector" $ | nindent 6 }}
-    {{- else }}
-    matchExpressions:
-      - key: tunnellb.io/publication
-        operator: Exists
-    {{- end }}
+    {{- include "tunnellb.metricsSelector" (dict "target" $target "root" $) | nindent 4 }}
   podMetricsEndpoints:
     - port: metrics
       path: /metrics

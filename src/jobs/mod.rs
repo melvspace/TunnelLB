@@ -8,7 +8,9 @@ mod runtime;
 mod schedule;
 
 pub use cleanup::cleanup;
+pub(crate) use runtime::reconcile;
 pub use runtime::run;
+pub(crate) use schedule::Checks;
 
 /// A verified Job's progress; failures contain only credential-safe diagnostics.
 #[derive(Debug)]

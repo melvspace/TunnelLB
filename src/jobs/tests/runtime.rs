@@ -461,3 +461,24 @@ async fn stale_or_forged_attempt_metadata_cannot_advance_a_job_series() {
     assert!(result.is_err());
     assert!(queue.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn delayed_poll_delivers_the_existing_enrollment_without_starting_another_job() {
+    let mut completed = terminal(job(), "Complete");
+    completed.metadata.creation_timestamp =
+        Some(serde_json::from_value(json!("2020-01-01T00:00:00Z")).unwrap());
+    let workers = json!([pod(Some(outcome()), 0)]);
+    let (client, queue) = mock(vec![
+        Exchange::list("jobs", json!([completed])),
+        Exchange::get("secrets", attached(secret())),
+        Exchange::get("networkpolicies", attached(policy())),
+        Exchange::list("pods", workers),
+        Exchange::list("pods", json!([])),
+    ]);
+    let result = run(&client, &options(), &server(), &request(), "revision")
+        .await
+        .unwrap();
+
+    assert!(matches!(result, State::Complete(_)));
+    assert!(queue.lock().unwrap().is_empty());
+}

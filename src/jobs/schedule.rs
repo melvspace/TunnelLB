@@ -2,7 +2,10 @@ use anyhow::{Context, Result, ensure};
 use k8s_openapi::{api::batch::v1::Job, jiff::Timestamp};
 use kube::{Api, ResourceExt, api::ListParams};
 
+use crate::provision::AllocationOutcome;
+
 use super::{
+    State,
     identity::{Identity, request_hash},
     outcome::{Phase, phase},
     runtime::api_error,
@@ -12,6 +15,13 @@ const SERIES: &str = "tunnellb.io/operation-id";
 const ATTEMPT: &str = "tunnellb.io/attempt";
 const RETRIES: &str = "tunnellb.io/retries";
 const PERIOD: i64 = 600;
+const INITIAL_DELAY: i64 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Checks {
+    Once,
+    Periodic,
+}
 
 /// Job metadata carries the retry count through restarts. A new request or
 /// worker configuration starts a separate series. Kubernetes handles Pod
@@ -68,7 +78,38 @@ impl Attempt {
         Ok(attempt)
     }
 
-    fn next(self, job: &Job, offset: i64, now: i64) -> Result<Self> {
+    /// Decide only after validating the worker result. A Job can complete
+    /// successfully while reporting a capacity conflict or an invalid result.
+    pub(super) fn follow_up(
+        self,
+        job: &Job,
+        state: &State,
+        checks: Checks,
+        series: &str,
+    ) -> Result<Option<Self>> {
+        let retry = match state {
+            State::Pending => return Ok(None),
+            State::Failed(_) => true,
+            State::Complete(outcome) => matches!(
+                outcome.allocation,
+                Some(
+                    AllocationOutcome::PortConflict { .. }
+                        | AllocationOutcome::ControlRangeExhausted
+                ),
+            ),
+        };
+
+        if !retry && checks == Checks::Once {
+            return Ok(None);
+        }
+
+        let offset = i64::from_str_radix(&series[..8], 16)? % PERIOD;
+        let next = self.next(job, retry, offset, Timestamp::now().as_second())?;
+
+        Ok((next != self).then_some(next))
+    }
+
+    fn next(self, job: &Job, retry: bool, offset: i64, now: i64) -> Result<Self> {
         let state = phase(job);
 
         if state == Phase::Pending {
@@ -78,10 +119,23 @@ impl Attempt {
         let Some(finished) = finished_at(job, state) else {
             return Ok(self);
         };
-        let (delay, retries) = match state {
-            Phase::Failed => ((60 << self.retries).min(PERIOD), (self.retries + 1).min(4)),
-            Phase::Complete => (PERIOD - (finished - offset).rem_euclid(PERIOD), 0),
-            Phase::Pending => unreachable!(),
+        let (delay, retries) = if retry {
+            (
+                (INITIAL_DELAY << self.retries).min(PERIOD),
+                (self.retries + 1).min(4),
+            )
+        } else {
+            // Skip a slot just after a fresh install or slow repair.
+            let delay = PERIOD - (finished - offset).rem_euclid(PERIOD);
+
+            (
+                if delay < INITIAL_DELAY {
+                    delay + PERIOD
+                } else {
+                    delay
+                },
+                0,
+            )
         };
 
         if now < finished + delay {
@@ -114,9 +168,8 @@ fn finished_at(job: &Job, state: Phase) -> Option<i64> {
         .map(|time| time.0.as_second())
 }
 
-/// Only the latest verified Job can advance the series. Pending work is polled
-/// across time boundaries. A stable offset spreads successful repairs across
-/// the period without changing the publication's connector template.
+/// Always return the latest attempt, even if polling resumed long after its
+/// deadline. The caller must consume its outcome before starting another Job.
 pub(super) async fn select(jobs: &Api<Job>, series: &Identity) -> Result<(Attempt, Option<Job>)> {
     let selector = format!("{SERIES}={}", &series.hash[..32]);
     let history = jobs
@@ -136,13 +189,10 @@ pub(super) async fn select(jobs: &Api<Job>, series: &Identity) -> Result<(Attemp
         }
     }
 
-    let Some((attempt, job)) = latest else {
-        return Ok((Attempt::default(), None));
-    };
-    let offset = i64::from_str_radix(&series.hash[..8], 16)? % PERIOD;
-    let desired = attempt.next(&job, offset, Timestamp::now().as_second())?;
-
-    Ok((desired, (desired == attempt).then_some(job)))
+    Ok(match latest {
+        Some((attempt, job)) => (attempt, Some(job)),
+        None => (Attempt::default(), None),
+    })
 }
 
 #[cfg(test)]
@@ -169,8 +219,8 @@ mod tests {
         let mut attempt = Attempt::default();
 
         for delay in [60, 120, 240, 480, 600, 600] {
-            let early = attempt.next(&failed, 0, 600 + delay - 1).unwrap();
-            let due = attempt.next(&failed, 0, 600 + delay).unwrap();
+            let early = attempt.next(&failed, true, 0, 600 + delay - 1).unwrap();
+            let due = attempt.next(&failed, true, 0, 600 + delay).unwrap();
 
             assert_eq!(early, attempt);
             assert_eq!(due.number, attempt.number + 1);
@@ -187,11 +237,51 @@ mod tests {
             retries: 4,
         };
 
-        for (offset, due) in [(0, 1200), (1, 601), (521, 1121)] {
-            assert_eq!(retry.next(&succeeded, offset, due - 1).unwrap(), retry,);
-            let repair = retry.next(&succeeded, offset, due).unwrap();
+        for (offset, due) in [(0, 1200), (1, 1201), (521, 1121)] {
+            assert_eq!(
+                retry.next(&succeeded, false, offset, due - 1).unwrap(),
+                retry,
+            );
+            let repair = retry.next(&succeeded, false, offset, due).unwrap();
             assert_eq!(repair.number, 8);
             assert_eq!(repair.retries, 0);
+        }
+    }
+
+    #[test]
+    fn only_observed_repairs_and_retryable_results_schedule_another_job() {
+        let succeeded = terminal("Complete");
+        let attempt = Attempt::default();
+        let follow_up = |allocation, checks| {
+            let state = State::Complete(crate::provision::Outcome {
+                known_hosts: "verified".into(),
+                fingerprint: "SHA256:verified".into(),
+                architecture: "amd64".into(),
+                allocation,
+            });
+
+            attempt
+                .follow_up(&succeeded, &state, checks, "12345678")
+                .unwrap()
+        };
+
+        for allocation in [
+            None,
+            Some(AllocationOutcome::Reserved {
+                control_port: 20000,
+            }),
+            Some(AllocationOutcome::ReservationChanged),
+        ] {
+            assert!(follow_up(allocation, Checks::Once).is_none());
+        }
+
+        assert_eq!(follow_up(None, Checks::Periodic).unwrap().retries, 0);
+
+        for conflict in [
+            AllocationOutcome::PortConflict { port: 443 },
+            AllocationOutcome::ControlRangeExhausted,
+        ] {
+            assert_eq!(follow_up(Some(conflict), Checks::Once).unwrap().retries, 1);
         }
     }
 
@@ -200,6 +290,6 @@ mod tests {
         let pending = terminal("FailureTarget");
         let attempt = Attempt::default();
 
-        assert_eq!(attempt.next(&pending, 0, 6000).unwrap(), attempt);
+        assert_eq!(attempt.next(&pending, true, 0, 6000).unwrap(), attempt);
     }
 }

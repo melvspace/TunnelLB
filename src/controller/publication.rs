@@ -151,25 +151,32 @@ pub(super) async fn ensure_publication(
     request.server_certificate = Some(credentials.certificate_pem.clone());
     request.server_private_key = Some(credentials.private_key_pem.clone());
     let revision = format!("apply:{}", record.config_hash);
+    let applied = record.applied_hash.as_ref() == Some(&record.config_hash);
+    let checks = if applied {
+        jobs::Checks::Periodic
+    } else {
+        jobs::Checks::Once
+    };
 
-    match jobs::run(
+    match jobs::reconcile(
         &context.client,
         &context.resources,
         server,
         &request,
         &revision,
+        checks,
     )
     .await?
     {
         State::Pending => {
             // Existing clients retain last configuration through edge/API outages.
-            if record.applied_hash.as_ref() != Some(&record.config_hash) {
+            if !applied {
                 return Ok(false);
             }
         }
 
         State::Failed(error) => {
-            if record.applied_hash.as_ref() != Some(&record.config_hash) {
+            if !applied {
                 return Err(error.into());
             }
 

@@ -23,6 +23,7 @@ use super::{
     artifacts::{Artifacts, verify_job, verify_policy, verify_secret},
     identity::{Identity, JOB_UID, KIND_LABEL, job_reference},
     outcome::{Phase, phase, result},
+    schedule::{self, Checks},
 };
 use crate::{api, provision, resources};
 
@@ -34,26 +35,64 @@ pub async fn run(
     request: &provision::Request,
     revision: &str,
 ) -> Result<State> {
-    let jobs: Api<Job> = Api::namespaced(client.clone(), &options.namespace);
+    reconcile(client, options, server, request, revision, Checks::Once).await
+}
+
+pub(crate) async fn reconcile(
+    client: &Client,
+    options: &resources::ResourceOptions,
+    server: &api::Server,
+    request: &provision::Request,
+    revision: &str,
+    checks: Checks,
+) -> Result<State> {
+    let jobs = Api::<Job>::namespaced(client.clone(), &options.namespace);
     let initial = Artifacts::new(options, server, request, revision)?;
-    let (attempt, observed) = super::schedule::select(&jobs, &initial.identity).await?;
+    let series = initial.identity.hash.clone();
+    let (attempt, observed) = schedule::select(&jobs, &initial.identity).await?;
+    let artifacts = if attempt == Default::default() {
+        initial
+    } else {
+        Artifacts::for_attempt(options, server, request, revision, attempt)?
+    };
+    let Some(job) = ensure_job(client, &jobs, artifacts, observed).await? else {
+        return Ok(State::Pending);
+    };
+
+    if phase(&job) == Phase::Pending {
+        return Ok(State::Pending);
+    }
+
+    let pods = Api::<Pod>::namespaced(client.clone(), &options.namespace);
+    let state = observe(&pods, server, request, &job).await?;
+
+    if let Some(next) = attempt.follow_up(&job, &state, checks, &series)? {
+        let retry = Artifacts::for_attempt(options, server, request, revision, next)?;
+        ensure_job(client, &jobs, retry, None).await?;
+    }
+
+    Ok(state)
+}
+
+async fn ensure_job(
+    client: &Client,
+    jobs: &Api<Job>,
+    artifacts: Artifacts,
+    observed: Option<Job>,
+) -> Result<Option<Job>> {
     let Artifacts {
         identity,
         job: wanted_job,
         secret: wanted_secret,
         policy: wanted_policy,
-    } = if attempt == Default::default() {
-        initial
-    } else {
-        Artifacts::for_attempt(options, server, request, revision, attempt)?
-    };
-
-    let secrets: Api<Secret> = Api::namespaced(client.clone(), &options.namespace);
-    let policies: Api<NetworkPolicy> = Api::namespaced(client.clone(), &options.namespace);
+    } = artifacts;
+    let namespace = &identity.namespace;
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), namespace);
+    let policies: Api<NetworkPolicy> = Api::namespaced(client.clone(), namespace);
     // Preflight every existing artifact before making any change.
     let existing_job = match observed {
         Some(job) => Some(job),
-        None => get(&jobs, &identity.name).await?,
+        None => get(jobs, &identity.name).await?,
     };
     let existing_secret = get(&secrets, &identity.name).await?;
     let existing_policy = get(&policies, &identity.name).await?;
@@ -79,11 +118,11 @@ pub async fn run(
     .iter()
     .any(|m| m.is_some_and(|m| m.deletion_timestamp.is_some()))
     {
-        return Ok(State::Pending);
+        return Ok(None);
     }
 
-    if existing_job.is_none() && server_has_pending_job(&jobs, &identity).await? {
-        return Ok(State::Pending);
+    if existing_job.is_none() && server_has_pending_job(jobs, &identity).await? {
+        return Ok(None);
     }
 
     let secret = create_if_absent(&secrets, &wanted_secret, existing_secret).await?;
@@ -91,7 +130,7 @@ pub async fn run(
     let policy = create_if_absent(&policies, &wanted_policy, existing_policy).await?;
     verify_policy(&policy, &wanted_policy, &identity, job_owner.as_ref())?;
     // The egress policy and immutable request exist before a Pod can start.
-    let job = create_if_absent(&jobs, &wanted_job, existing_job).await?;
+    let job = create_if_absent(jobs, &wanted_job, existing_job).await?;
     verify_job(&job, &wanted_job, &identity)?;
     let owner = job_reference(&job)?;
     attach_to_job(&secrets, secret, &identity, &owner, |secret| {
@@ -103,15 +142,20 @@ pub async fn run(
     })
     .await?;
 
-    if phase(&job) == Phase::Pending {
-        return Ok(State::Pending);
-    }
+    Ok(Some(job))
+}
 
-    let pods: Api<Pod> = Api::namespaced(client.clone(), &options.namespace);
+async fn observe(
+    pods: &Api<Pod>,
+    server: &api::Server,
+    request: &provision::Request,
+    job: &Job,
+) -> Result<State> {
+    let name = job.name_any();
     let mut candidates = Vec::new();
     for label in ["batch.kubernetes.io/job-name", "job-name"] {
         let list = pods
-            .list(&ListParams::default().labels(&format!("{label}={}", identity.name)))
+            .list(&ListParams::default().labels(&format!("{label}={}", name)))
             .await
             .map_err(|e| api_error("list SSH worker Pods", e))?;
         for pod in list {
@@ -121,10 +165,10 @@ pub async fn run(
         }
     }
 
-    let state = result(request, &job, &candidates);
+    let state = result(request, job, &candidates);
 
     if !matches!(state, State::Pending)
-        && crate::metrics::first_completion(&job.uid().unwrap_or_else(|| identity.name.clone()))
+        && crate::metrics::first_completion(&job.uid().unwrap_or(name))
     {
         let operation = match request.operation {
             provision::Operation::Enroll => "enroll",
@@ -139,7 +183,7 @@ pub async fn run(
         };
         let workers: Vec<_> = candidates
             .iter()
-            .filter_map(|pod| super::outcome::worker(&job, pod))
+            .filter_map(|pod| super::outcome::worker(job, pod))
             .collect();
         let seconds = workers.iter().map(|worker| worker_seconds(worker)).sum();
 

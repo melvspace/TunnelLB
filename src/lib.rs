@@ -3,6 +3,7 @@ pub mod allocation;
 pub mod api;
 pub mod connector;
 pub mod controller;
+mod http;
 pub mod jobs;
 pub mod metrics;
 pub mod provision;

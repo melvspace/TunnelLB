@@ -4,10 +4,15 @@ use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddr,
     sync::{Mutex, OnceLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::http::{self, Response, Route};
 use anyhow::Result;
+
+#[cfg(test)]
+use std::time::Duration;
+#[cfg(test)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type Samples = BTreeMap<String, f64>;
@@ -197,51 +202,12 @@ pub async fn listen(address: SocketAddr) -> Result<tokio::task::JoinHandle<()>> 
 }
 
 fn serve(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
-
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let Ok(permit) = permits.clone().try_acquire_owned() else {
-                continue;
-            };
-            tokio::spawn(async move {
-                let _permit = permit;
-                let _ = tokio::time::timeout(Duration::from_secs(3), async {
-                    let mut buffer = [0; 4096];
-                    let mut size = 0;
-
-                    while !buffer[..size].windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                        if size == buffer.len() {
-                            return Ok::<_, std::io::Error>(());
-                        }
-
-                        let read = socket.read(&mut buffer[size..]).await?;
-
-                        if read == 0 {
-                            return Ok(());
-                        }
-
-                        size += read;
-                    }
-
-                    let line = buffer[..size]
-                        .split(|byte| *byte == b'\r')
-                        .next()
-                        .unwrap_or_default();
-                    let (status, body) = if matches!(
-                        line,
-                        b"GET /metrics HTTP/1.0" | b"GET /metrics HTTP/1.1"
-                    ) {
-                        ("200 OK", render())
-                    } else {
-                        ("404 Not Found", String::new())
-                    };
-                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                    socket.write_all(response.as_bytes()).await
-                }).await;
-            });
+    tokio::spawn(http::serve(listener, |route| async move {
+        match route {
+            Route::Metrics => Response::Metrics(render()),
+            _ => Response::NotFound,
         }
-    })
+    }))
 }
 
 /// Export zero baselines before the first scrape, without recording transitions.

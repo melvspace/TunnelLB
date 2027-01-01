@@ -134,7 +134,7 @@ if [ -n "$claim_generation" ]; then
     case " $excluded " in *" $claim_control "*) reservation_changed ;; esac
     if [ "$frp_metrics" = true ]; then
         metrics=$((claim_control + 1))
-        [ "$metrics" -le "$range_end" ] || reservation_changed
+        [ "$metrics" -le "$range_end" ] && [ "$metrics" != "$ssh_port" ] || reservation_changed
         case " $excluded " in *" $metrics "*) reservation_changed ;; esac
     fi
     # Lost responses and controller restarts must recover the chosen number,

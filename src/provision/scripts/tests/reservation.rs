@@ -414,6 +414,21 @@ fn monitored_claims_reserve_both_ports_across_owners_and_retries() {
     host.enroll(&first);
     let control = choose(&host, &mut first);
     assert_eq!(choose(&host, &mut first), control);
+
+    let mut conflicting = first.clone();
+    conflicting.ssh_port = control + 1;
+    conflicting
+        .reservation
+        .as_mut()
+        .unwrap()
+        .excluded_ports
+        .clear();
+
+    assert_eq!(
+        host.reserve(&conflicting),
+        AllocationOutcome::ReservationChanged,
+    );
+
     let record = std::fs::read_to_string(claim(&host, &first)).unwrap();
     assert!(record.contains(&(control + 1).to_string()));
     host.success(apply_script(&first).unwrap());

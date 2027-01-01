@@ -118,12 +118,9 @@ pub async fn run(request: &Request, key_path: &Path, frp_directory: &Path) -> Re
 async fn run_inner(request: &Request, key_path: &Path, frp_directory: &Path) -> Result<Outcome> {
     // /tmp is a private emptyDir in the Job. The extra private directory also
     // prevents interactions with other invocations during local verification.
-    tokio::fs::create_dir_all("/tmp/codex")
-        .await
-        .context(Diagnostic::Workspace)?;
     let workspace = tempfile::Builder::new()
         .prefix("tunnellb-ssh-")
-        .tempdir_in("/tmp/codex")
+        .tempdir()
         .context(Diagnostic::Workspace)?;
     let pin = if let Some(expected) = &request.expected_known_hosts {
         parse_pin(expected, request.address, request.ssh_port)

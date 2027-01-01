@@ -8,11 +8,7 @@ verify_rust() {
   cargo clippy --locked --all-targets --all-features -- -D warnings
   cargo test --locked --all-features
 
-  mkdir -p /tmp/codex
-  crd_file="$(mktemp /tmp/codex/tunnellb-crd.XXXXXX)"
-  trap 'rm -f "$crd_file"' EXIT
-  cargo run --locked -- crd > "$crd_file"
-  diff -u charts/tunnellb/crds/servers.yaml "$crd_file"
+  cargo run --locked -- crd | diff -u charts/tunnellb/crds/servers.yaml -
 }
 
 verify_helm() {

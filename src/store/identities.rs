@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use k8s_openapi::{ByteString, api::core::v1::Secret};
 use kube::{Api, api::PostParams};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     MAX_ATTEMPTS, SERVER_UID_LABEL, Store, delete_params, delete_result, has_status, owned_labels,
@@ -21,6 +22,18 @@ pub struct HostPin {
     pub fingerprint: String,
     pub address: String,
     pub ssh_port: u16,
+}
+
+impl HostPin {
+    /// The canonical known_hosts entry binds the public key to the endpoint.
+    pub(crate) fn digest(&self) -> String {
+        let mut digest = Sha256::new();
+        digest.update(self.address.as_bytes());
+        digest.update(self.ssh_port.to_be_bytes());
+        digest.update(self.known_hosts.trim().as_bytes());
+
+        hex::encode(digest.finalize())
+    }
 }
 
 impl Store {
@@ -207,7 +220,7 @@ fn ensure_same_pin(existing: &HostPin, proposed: &HostPin) -> Result<()> {
             && existing.fingerprint == proposed.fingerprint
             && existing.address == proposed.address
             && existing.ssh_port == proposed.ssh_port,
-        "SSH host pin changed; explicit re-enrollment is required"
+        "SSH host pin changed. Restore the original pin or explicitly replace this Server."
     );
 
     Ok(())

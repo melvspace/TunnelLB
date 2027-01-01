@@ -20,7 +20,12 @@ use super::{
 use crate::api::MANAGED_LABEL;
 
 /// Delete only this module's artifacts selected by the caller's Server/publication scope.
-pub async fn cleanup(client: &Client, namespace: &str, selector: &str) -> Result<()> {
+pub async fn cleanup(
+    client: &Client,
+    namespace: &str,
+    selector: &str,
+    server_uid: &str,
+) -> Result<()> {
     let selector = if selector.is_empty() {
         format!("{MANAGED_LABEL}=tunnellb,{KIND_LABEL}=ssh-job")
     } else {
@@ -48,7 +53,7 @@ pub async fn cleanup(client: &Client, namespace: &str, selector: &str) -> Result
             continue;
         };
 
-        if identity.verify(&job.metadata, None).is_ok() {
+        if identity.server_uid == server_uid && identity.verify(&job.metadata, None).is_ok() {
             delete_owned(&jobs, &job).await?;
         }
     }
@@ -66,13 +71,13 @@ pub async fn cleanup(client: &Client, namespace: &str, selector: &str) -> Result
             continue;
         }
 
-        if owned_dependent(&jobs, &secret.metadata, namespace).await? {
+        if owned_dependent(&jobs, &secret.metadata, namespace, server_uid).await? {
             delete_owned(&secrets, &secret).await?;
         }
     }
 
     for policy in listed_policies {
-        if owned_dependent(&jobs, &policy.metadata, namespace).await? {
+        if owned_dependent(&jobs, &policy.metadata, namespace, server_uid).await? {
             delete_owned(&policies, &policy).await?;
         }
     }
@@ -80,10 +85,19 @@ pub async fn cleanup(client: &Client, namespace: &str, selector: &str) -> Result
     Ok(())
 }
 
-async fn owned_dependent(jobs: &Api<Job>, metadata: &ObjectMeta, namespace: &str) -> Result<bool> {
+async fn owned_dependent(
+    jobs: &Api<Job>,
+    metadata: &ObjectMeta,
+    namespace: &str,
+    server_uid: &str,
+) -> Result<bool> {
     let Some(identity) = Identity::from_metadata(metadata, namespace) else {
         return Ok(false);
     };
+
+    if identity.server_uid != server_uid {
+        return Ok(false);
+    }
 
     if identity.verify(metadata, None).is_ok() {
         return Ok(true);

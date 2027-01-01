@@ -47,7 +47,7 @@ pub(super) fn validate_request(request: &Request) -> Result<()> {
     );
     ensure!(
         request.operation == Operation::Enroll || request.expected_known_hosts.is_some(),
-        "only initial enrollment can omit the SSH host-key pin; restore operator state or explicitly re-enroll"
+        "only initial enrollment can omit the SSH host-key pin. Restore the original pin or explicitly replace this Server."
     );
 
     if let Some(pin) = &request.expected_known_hosts {

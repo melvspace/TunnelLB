@@ -97,6 +97,10 @@ impl PortRange {
 pub struct ServerStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrolled_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_pin_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_enrollment_time: Option<String>,
     #[serde(default)]
     pub observed_generation: i64,
     pub phase: String,

@@ -35,7 +35,17 @@ pub async fn run(
     request: &provision::Request,
     revision: &str,
 ) -> Result<State> {
-    reconcile(client, options, server, request, revision, Checks::Once).await
+    // Keep the worker's Kubernetes objects off the stack of every nested
+    // publication cleanup, reservation and enrollment future.
+    Box::pin(reconcile(
+        client,
+        options,
+        server,
+        request,
+        revision,
+        Checks::Once,
+    ))
+    .await
 }
 
 pub(crate) async fn reconcile(
@@ -237,18 +247,35 @@ async fn server_has_pending_job(jobs: &Api<Job>, identity: &Identity) -> Result<
         api::SERVER_LABEL,
         identity.server
     );
+    operations_running(
+        jobs,
+        &selector,
+        &identity.namespace,
+        &identity.server,
+        &identity.server_uid,
+    )
+    .await
+}
+
+pub(crate) async fn operations_running(
+    jobs: &Api<Job>,
+    selector: &str,
+    namespace: &str,
+    server_name: &str,
+    server_uid: &str,
+) -> Result<bool> {
     let listed = jobs
-        .list(&ListParams::default().labels(&selector))
+        .list(&ListParams::default().labels(selector))
         .await
         .map_err(|error| api_error("list SSH Jobs", error))?;
 
     Ok(listed.items.iter().any(|job| {
-        let Some(candidate) = Identity::from_metadata(&job.metadata, &identity.namespace) else {
+        let Some(candidate) = Identity::from_metadata(&job.metadata, namespace) else {
             return false;
         };
 
-        candidate.server == identity.server
-            && candidate.server_uid == identity.server_uid
+        candidate.server == server_name
+            && candidate.server_uid == server_uid
             && candidate.verify(&job.metadata, None).is_ok()
             && phase(job) == Phase::Pending
     }))

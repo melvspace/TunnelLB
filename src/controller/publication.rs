@@ -8,9 +8,9 @@ use crate::{
     provision::Operation,
     resources::{self, ResourceOptions},
     store::PublicationRecord,
-    transport,
+    transport, validation,
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use k8s_openapi::{
     ByteString,
     api::{
@@ -30,7 +30,7 @@ use super::{
     Context,
     kubernetes::{apply_owned, delete_owned},
     reservation::reserve_publication,
-    server::request_for,
+    server::{pinned_server, request_for, verify_pin},
 };
 
 /// A confirmed host claim is the authority for its sockets, including when
@@ -106,9 +106,12 @@ pub(super) async fn ensure_publication(
         return Ok(false);
     }
 
-    let Some(pin) = context.store.pin(&publication.server_uid).await? else {
-        return Ok(false);
-    };
+    let pin = context
+        .store
+        .pin(&publication.server_uid)
+        .await?
+        .ok_or_else(|| jobs::Failure::from(crate::provision::Diagnostic::HostPinMissing))?;
+    verify_pin(server, &pin)?;
     ensure!(
         pin.address == publication.server_address.to_string()
             && pin.ssh_port == server.spec.ssh.port,
@@ -304,6 +307,29 @@ pub(super) async fn terminate_connector(
     Ok(stopped)
 }
 
+/// A slow or failed remote cleanup must never prevent revocation on siblings.
+pub(super) async fn cleanup_publications(
+    records: &[PublicationRecord],
+    context: &Context,
+    abandon: bool,
+) -> Result<bool> {
+    let mut complete = true;
+    let mut failure = None;
+
+    for record in records {
+        match cleanup_publication(record, context, abandon).await {
+            Ok(cleaned) => complete &= cleaned,
+            Err(error) => failure = Some(error),
+        }
+    }
+
+    if let Some(error) = failure {
+        return Err(error);
+    }
+
+    Ok(complete)
+}
+
 pub(super) async fn cleanup_publication(
     record: &PublicationRecord,
     context: &Context,
@@ -321,18 +347,46 @@ pub(super) async fn cleanup_publication(
         return Ok(false);
     }
 
-    if remote_operations_running(context, &format!("{PUBLICATION_LABEL}={}", publication.id))
-        .await?
+    let selector = format!("{PUBLICATION_LABEL}={}", publication.id);
+
+    if remote_operations_running(
+        context,
+        &selector,
+        &publication.server_name,
+        &publication.server_uid,
+    )
+    .await?
     {
         return Ok(false);
     }
 
-    let mut server = Server::new(&publication.server_name, record.server_spec.clone());
-    server.metadata.uid = Some(publication.server_uid.clone());
-    let pin = context.store.pin(&publication.server_uid).await?;
-
     if !abandon && record.credential_generation.is_some() {
-        let pin = pin.context("cannot clean remote publication without persisted host pin")?;
+        let pin = context
+            .store
+            .pin(&publication.server_uid)
+            .await?
+            .ok_or_else(|| jobs::Failure::from(crate::provision::Diagnostic::HostPinMissing))?;
+        ensure!(
+            pin.address == publication.server_address.to_string(),
+            "publication does not match the pinned host"
+        );
+
+        let mut server = Server::new(&publication.server_name, record.server_spec.clone());
+        server.metadata.uid = Some(publication.server_uid.clone());
+
+        if let Some(live) = Api::<Server>::all(context.client.clone())
+            .get_opt(&publication.server_name)
+            .await?
+            && live.uid() == server.uid()
+        {
+            verify_pin(&live, &pin)?;
+
+            if validation::validate_ssh(&live.spec.ssh).is_ok() {
+                server.spec.ssh = live.spec.ssh;
+            }
+        }
+
+        let server = pinned_server(server, &pin);
         let mut request = request_for(
             &server,
             Operation::Remove,
@@ -363,7 +417,8 @@ pub(super) async fn cleanup_publication(
     jobs::cleanup(
         &context.client,
         &context.config.namespace,
-        &format!("{PUBLICATION_LABEL}={}", publication.id),
+        &selector,
+        &publication.server_uid,
     )
     .await?;
     delete_owned(
@@ -387,23 +442,20 @@ pub(super) async fn cleanup_publication(
     Ok(true)
 }
 
-pub(super) async fn remote_operations_running(context: &Context, selector: &str) -> Result<bool> {
-    let jobs = context
-        .api::<Job>()
-        .list(&ListParams::default().labels(&format!(
-            "{MANAGED_LABEL}=tunnellb,tunnellb.io/kind=ssh-job,{selector}"
-        )))
-        .await?;
-    Ok(jobs.items.iter().any(|job| {
-        !job.status
-            .as_ref()
-            .and_then(|s| s.conditions.as_ref())
-            .is_some_and(|conditions| {
-                conditions.iter().any(|c| {
-                    c.status == "True" && matches!(c.type_.as_str(), "Complete" | "Failed")
-                })
-            })
-    }))
+pub(super) async fn remote_operations_running(
+    context: &Context,
+    selector: &str,
+    server_name: &str,
+    server_uid: &str,
+) -> Result<bool> {
+    jobs::operations_running(
+        &context.api::<Job>(),
+        &format!("{MANAGED_LABEL}=tunnellb,tunnellb.io/kind=ssh-job,{selector}"),
+        &context.config.namespace,
+        server_name,
+        server_uid,
+    )
+    .await
 }
 
 pub fn publication_id(service_uid: &str, server_uid: &str) -> String {

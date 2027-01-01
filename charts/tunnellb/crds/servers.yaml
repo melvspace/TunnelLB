@@ -99,6 +99,12 @@ spec:
               enrolledRevision:
                 nullable: true
                 type: string
+              hostPinDigest:
+                nullable: true
+                type: string
+              lastEnrollmentTime:
+                nullable: true
+                type: string
               message:
                 default: ''
                 type: string

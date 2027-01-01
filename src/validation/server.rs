@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr};
 use anyhow::Result;
 use k8s_openapi::api::core::v1::Node;
 
-use crate::api::Server;
+use crate::api::{Server, SshSpec};
 
 use super::{
     ValidationError,
@@ -32,25 +32,16 @@ pub fn validate_server(server: &Server, nodes: &[Node], allow_private: bool) -> 
     }
 
     let spec = &server.spec;
-
     let address: Ipv4Addr = spec
         .address
         .parse()
         .map_err(|_| server_error("spec.address must be a literal IPv4 address"))?;
 
-    for node in nodes {
-        for node_address in node
-            .status
-            .iter()
-            .flat_map(|s| s.addresses.iter().flatten())
-        {
-            if parse_ipv4_or_mapped(&node_address.address) == Some(address) {
-                return Err(server_error(format!(
-                    "address {address} belongs to Kubernetes Node {}",
-                    node.metadata.name.as_deref().unwrap_or("<unnamed>")
-                )));
-            }
-        }
+    if let Some(node) = node_with_address(address, nodes) {
+        return Err(server_error(format!(
+            "address {address} belongs to Kubernetes Node {}",
+            node.metadata.name.as_deref().unwrap_or("<unnamed>"),
+        )));
     }
 
     if !ordinary_ipv4(address) || (address.is_private() && !allow_private) {
@@ -59,44 +50,20 @@ pub fn validate_server(server: &Server, nodes: &[Node], allow_private: bool) -> 
         )));
     }
 
-    let user = spec.ssh.user.as_bytes();
+    validate_ssh(&spec.ssh)?;
 
-    if user.is_empty()
-        || user.len() > 32
-        || !(user[0].is_ascii_alphabetic() || user[0] == b'_')
-        || !user
-            .iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    {
-        return Err(server_error(
-            "ssh.user must be 1–32 ASCII letters, digits, underscores or hyphens, starting with a letter or underscore",
-        ));
+    if spec.pool.as_ref().is_some_and(|p| !dns_label(p)) {
+        return Err(server_error("pool must be a nonempty DNS label"));
     }
 
-    if spec.ssh.port == 0 {
-        return Err(server_error("ssh.port must be in 1..=65535"));
-    }
+    let mut namespaces = BTreeSet::new();
 
-    let secret = &spec.ssh.private_key_secret_ref;
-
-    if !dns_subdomain(&secret.name) {
-        return Err(server_error(
-            "ssh.privateKeySecretRef.name must be a DNS subdomain name",
-        ));
-    }
-
-    if secret.key.is_empty()
-        || secret.key.len() > 253
-        || secret.key == "."
-        || secret.key.starts_with("..")
-        || !secret
-            .key
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
-    {
-        return Err(server_error(
-            "ssh.privateKeySecretRef.key must be a safe, nonempty Secret data key (letters, digits, '.', '_' or '-')",
-        ));
+    for namespace in &spec.allowed_namespaces {
+        if !dns_label(namespace) || !namespaces.insert(namespace) {
+            return Err(server_error(
+                "allowedNamespaces must contain unique DNS namespace names",
+            ));
+        }
     }
 
     let range = spec.control_port_range;
@@ -123,21 +90,60 @@ pub fn validate_server(server: &Server, nodes: &[Node], allow_private: bool) -> 
         ));
     }
 
-    if spec.pool.as_ref().is_some_and(|p| !dns_label(p)) {
-        return Err(server_error("pool must be a nonempty DNS label"));
-    }
-
-    let mut namespaces = BTreeSet::new();
-
-    for namespace in &spec.allowed_namespaces {
-        if !dns_label(namespace) || !namespaces.insert(namespace) {
-            return Err(server_error(
-                "allowedNamespaces must contain unique DNS namespace names",
-            ));
-        }
-    }
-
     Ok(address)
+}
+
+pub(crate) fn validate_ssh(ssh: &SshSpec) -> Result<()> {
+    let user = ssh.user.as_bytes();
+
+    if user.is_empty()
+        || user.len() > 32
+        || !(user[0].is_ascii_alphabetic() || user[0] == b'_')
+        || !user
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err(server_error(
+            "ssh.user must be 1–32 ASCII letters, digits, underscores or hyphens, starting with a letter or underscore",
+        ));
+    }
+
+    if ssh.port == 0 {
+        return Err(server_error("ssh.port must be in 1..=65535"));
+    }
+
+    let secret = &ssh.private_key_secret_ref;
+
+    if !dns_subdomain(&secret.name) {
+        return Err(server_error(
+            "ssh.privateKeySecretRef.name must be a DNS subdomain name",
+        ));
+    }
+
+    if secret.key.is_empty()
+        || secret.key.len() > 253
+        || secret.key == "."
+        || secret.key.starts_with("..")
+        || !secret
+            .key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    {
+        return Err(server_error(
+            "ssh.privateKeySecretRef.key must be a safe, nonempty Secret data key (letters, digits, '.', '_' or '-')",
+        ));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn node_with_address(address: Ipv4Addr, nodes: &[Node]) -> Option<&Node> {
+    nodes.iter().find(|node| {
+        node.status
+            .iter()
+            .flat_map(|status| status.addresses.iter().flatten())
+            .any(|value| parse_ipv4_or_mapped(&value.address) == Some(address))
+    })
 }
 
 /// Private test mode admits RFC1918 but still excludes shared, documentation,

@@ -467,6 +467,10 @@ async fn failed_remove_keeps_cleanup_pending_but_allows_tenant_force_delete() {
         exchanges.extend([
             Exchange::get(path("jobs", ""), list("Job", vec![])),
             pin(&record),
+            Exchange::get(
+                "/apis/tunnellb.io/v1alpha1/servers/edge".into(),
+                json!(assigned_server(&record)),
+            ),
         ]);
         exchanges.extend(worker_job(
             Operation::Remove,
@@ -610,4 +614,158 @@ async fn adding_server_selector_preserves_publication_and_reports_replica_shortf
         service_inner(&service, &context).await.unwrap();
         assert!(queue.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_lost_pin_after_enrollment_never_triggers_fresh_discovery() {
+    for previously_enrolled in [true, false] {
+        let mut server = server();
+
+        if !previously_enrolled {
+            server.status = Some(ServerStatus {
+                phase: "Pending".into(),
+                reason: "Enrolling".into(),
+                host_pin_digest: Some("persisted".into()),
+                ..Default::default()
+            });
+        }
+
+        let mut exchanges = enrollment(&server);
+        let pin_path = exchanges.pop().unwrap().path;
+        exchanges.push(Exchange::reply("GET", pin_path, 404, status(404)));
+        exchanges.push(Exchange::inspect(
+            "PATCH",
+            "/apis/tunnellb.io/v1alpha1/servers/edge/status".into(),
+            200,
+            |body| {
+                assert_eq!(body["status"]["reason"], "HostPinMissing");
+                assert_eq!(body["status"]["phase"], "Degraded");
+                assert!(
+                    body["status"]["hostPinDigest"].is_string()
+                        || body["status"]["enrolledRevision"].is_string()
+                );
+
+                json!(self::server())
+            },
+        ));
+        let (context, queue) = mock(exchanges);
+        reconcile_server(Arc::new(server), context).await.unwrap();
+
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn uninstall_uses_the_pinned_endpoint_after_an_address_and_port_edit() {
+    let mut server = server();
+    server.spec.address = "1.1.1.1".into();
+    server.spec.ssh.port = 2222;
+    server.metadata.deletion_timestamp =
+        Some(serde_json::from_value(json!("2026-01-01T00:00:00Z")).unwrap());
+    let mut exchanges = vec![
+        Exchange::get(path("configmaps", ""), list("ConfigMap", vec![])),
+        Exchange::get(path("jobs", ""), list("Job", vec![])),
+        pin(&record()),
+    ];
+    let mut job = worker_job(
+        Operation::Uninstall,
+        None,
+        Some(r#"{"error":"firewall-cleanup"}"#),
+    );
+    let secret = job
+        .iter_mut()
+        .find(|exchange| exchange.method == "POST" && exchange.path == path("secrets", ""))
+        .unwrap();
+    let original = std::mem::replace(&mut secret.respond, Box::new(|_| Value::Null));
+    secret.respond = Box::new(move |body| {
+        let secret: Secret = serde_json::from_value(body.clone()).unwrap();
+        let request: Request =
+            serde_json::from_slice(&secret.data.unwrap()["request.json"].0).unwrap();
+        assert_eq!(request.address.to_string(), "8.8.8.8");
+        assert_eq!(request.ssh_port, 22);
+
+        original(body)
+    });
+    exchanges.extend(job);
+    exchanges.push(server_failure(
+        &server,
+        "FirewallCleanupFailed",
+        CLEANUP.into(),
+    ));
+    let (context, queue) = mock(exchanges);
+
+    assert!(reconcile_server(Arc::new(server), context).await.is_err());
+    assert!(queue.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_replaced_host_pin_cannot_authorize_ssh() {
+    let mut server = server();
+    server.status.as_mut().unwrap().host_pin_digest = Some("different".into());
+    let mut exchanges = enrollment(&server);
+    exchanges.push(Exchange::inspect(
+        "PATCH",
+        "/apis/tunnellb.io/v1alpha1/servers/edge/status".into(),
+        200,
+        |body| {
+            assert_eq!(body["status"]["reason"], "SSHHostKeyMismatch");
+            assert_eq!(body["status"]["hostPinDigest"], "different");
+
+            json!(self::server())
+        },
+    ));
+    let (context, queue) = mock(exchanges);
+
+    assert!(reconcile_server(Arc::new(server), context).await.is_err());
+    assert!(queue.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn finalizer_retries_after_pin_deletion_are_local_only() {
+    let mut server = server();
+    server.metadata.deletion_timestamp =
+        Some(serde_json::from_value(json!("2026-01-01T00:00:00Z")).unwrap());
+    let state = server.status.as_mut().unwrap();
+    state.phase = "Deleting".into();
+    state.reason = "CleanupComplete".into();
+    let pin_path = pin(&record()).path;
+
+    for code in [409, 200] {
+        let response = if code == 409 {
+            status(409)
+        } else {
+            json!(server)
+        };
+        let (context, queue) = mock(vec![
+            Exchange::reply("GET", pin_path.clone(), 404, status(404)),
+            Exchange::inspect(
+                "PATCH",
+                "/apis/tunnellb.io/v1alpha1/servers/edge".into(),
+                code,
+                move |body| {
+                    assert_eq!(body["metadata"]["finalizers"], json!([]));
+
+                    response
+                },
+            ),
+        ]);
+        let result = reconcile_server(Arc::new(server.clone()), context).await;
+
+        assert_eq!(result.is_err(), code == 409);
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn enrollment_is_bound_to_the_approved_ssh_endpoint() {
+    use crate::controller::server::enrollment_revision;
+
+    let mut server = assigned_server(&record());
+    let approved = enrollment_revision(&server, "tunnellb:test").unwrap();
+    server.spec.address = "1.1.1.1".into();
+
+    assert_ne!(
+        enrollment_revision(&server, "tunnellb:test").unwrap(),
+        approved
+    );
 }

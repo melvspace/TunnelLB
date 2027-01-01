@@ -184,7 +184,7 @@ async fn bind_secret(exchanges: Vec<Exchange>) -> Result<()> {
 
 async fn clean(exchanges: Vec<Exchange>, selector: &str) -> Result<()> {
     let (client, queue) = mock(exchanges);
-    let result = cleanup(&client, NAMESPACE, selector).await;
+    let result = cleanup(&client, NAMESPACE, selector, "server-123").await;
     assert!(queue.lock().unwrap().is_empty());
     result
 }
@@ -444,6 +444,26 @@ async fn cleanup_does_not_retry_after_concurrent_owner_change() {
     .await
     .unwrap_err();
     assert!(!format!("{error:?}").contains(SECRET));
+}
+
+#[tokio::test]
+async fn cleanup_preserves_artifacts_from_another_server_with_the_same_name() {
+    let mut earlier = server();
+    earlier.metadata.uid = Some("previous-uid".into());
+    let mut previous = request();
+    previous.server_uid = "previous-uid".into();
+    let old = Artifacts::new(&options(), &earlier, &previous, "revision").unwrap();
+
+    clean(
+        vec![
+            Exchange::list("jobs", json!([old.job])),
+            Exchange::list("secrets", json!([old.secret])),
+            Exchange::list("networkpolicies", json!([old.policy])),
+        ],
+        &format!("{}=edge", api::SERVER_LABEL),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

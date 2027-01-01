@@ -8,6 +8,7 @@ mod runtime;
 mod schedule;
 
 pub use cleanup::cleanup;
+pub(crate) use runtime::operations_running;
 pub(crate) use runtime::reconcile;
 pub use runtime::run;
 pub(crate) use schedule::Checks;
@@ -32,6 +33,15 @@ impl Failure {
     pub fn reason(&self) -> &'static str {
         self.diagnostic
             .map_or("SSHFailed", crate::provision::Diagnostic::reason)
+    }
+}
+
+impl From<crate::provision::Diagnostic> for Failure {
+    fn from(diagnostic: crate::provision::Diagnostic) -> Self {
+        Self {
+            message: diagnostic.to_string(),
+            diagnostic: Some(diagnostic),
+        }
     }
 }
 

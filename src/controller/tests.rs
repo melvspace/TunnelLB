@@ -324,6 +324,9 @@ fn assigned_server(record: &PublicationRecord) -> Server {
     let mut server = Server::new("edge", record.server_spec.clone());
     server.metadata.uid = Some(record.publication.server_uid.clone());
     server.status = Some(ServerStatus {
+        enrolled_revision: Some(
+            super::server::enrollment_revision(&server, "tunnellb:test").unwrap(),
+        ),
         phase: "Ready".into(),
         ..Default::default()
     });
@@ -889,6 +892,10 @@ async fn tenant_force_delete_detaches_but_keeps_remote_cleanup_and_port_lease() 
     exchanges.extend([
         Exchange::get(path("jobs", ""), list("Job", vec![])),
         Exchange::get(path("secrets", &pin_name), pin),
+        Exchange::get(
+            "/apis/tunnellb.io/v1alpha1/servers/edge".into(),
+            json!(assigned_server(&record)),
+        ),
     ]);
 
     // A pending Job in the earlier list would bypass the abandon decision.

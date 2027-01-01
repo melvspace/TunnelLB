@@ -1,7 +1,7 @@
 use crate::{
     api::{SERVER_LABEL, Server, ServerStatus},
     jobs::{self, State},
-    provision::{Operation, Request},
+    provision::{Diagnostic, Operation, Request},
     store::HostPin,
     validation,
 };
@@ -19,7 +19,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
 use super::{
     Context, ReconcileError,
     kubernetes::{force_delete, has_finalizer, set_finalizer},
-    publication::{cleanup_publication, remote_operations_running, terminate_connector},
+    publication::{cleanup_publications, remote_operations_running, terminate_connector},
 };
 
 pub(super) async fn reconcile_server(
@@ -50,6 +50,7 @@ pub(super) async fn reconcile_server(
 
     match result {
         Ok(()) => Ok(context.action()),
+        Err(_) if cleanup_complete(&server) => Err(ReconcileError),
         Err(error) => {
             let failure = error.downcast_ref::<jobs::Failure>();
             let reason = failure.map_or("ReconcileFailed", jobs::Failure::reason);
@@ -109,7 +110,11 @@ pub(super) async fn server_inner(server: &Server, context: &Context) -> Result<(
             .records(&format!("{SERVER_LABEL}={}", server.name_any()))
             .await?
         {
-            terminate_connector(&record.publication, context).await?;
+            if server.uid().as_deref() == Some(&record.publication.server_uid)
+                && record.publication.server_address == address
+            {
+                terminate_connector(&record.publication, context).await?;
+            }
         }
 
         return server_status(
@@ -131,6 +136,17 @@ pub(super) async fn server_inner(server: &Server, context: &Context) -> Result<(
     let uid = server.uid().context("Server has no UID")?;
     let pin = context.store.pin(&uid).await?;
 
+    if pin.is_none() && expects_pin(server) {
+        return server_status(
+            server,
+            context,
+            "Degraded",
+            "HostPinMissing",
+            &Diagnostic::HostPinMissing.to_string(),
+        )
+        .await;
+    }
+
     if let Some(pin) = &pin
         && (pin.address != server.spec.address || pin.ssh_port != server.spec.ssh.port)
     {
@@ -144,87 +160,65 @@ pub(super) async fn server_inner(server: &Server, context: &Context) -> Result<(
         .await;
     }
 
-    let enrolled_revision = enrollment_revision(server, context)?;
+    if let Some(pin) = &pin {
+        verify_pin(server, pin)?;
 
-    if pin.is_none()
-        || server
-            .status
-            .as_ref()
-            .and_then(|s| s.enrolled_revision.as_ref())
-            != Some(&enrolled_revision)
-    {
-        let request = request_for(server, Operation::Enroll, address, pin.as_ref());
-        let revision = format!("enroll:{enrolled_revision}");
-        match jobs::run(
-            &context.client,
-            &context.resources,
-            server,
-            &request,
-            &revision,
-        )
-        .await?
-        {
-            State::Pending => {
-                if server.status.as_ref().is_none_or(|s| s.phase != "Ready") {
-                    server_status(
-                        server,
-                        context,
-                        "Pending",
-                        "Enrolling",
-                        "Checking the SSH host key and installing the pinned edge runtime.",
-                    )
-                    .await?;
-                }
-            }
-
-            State::Failed(error) => {
-                server_status(
-                    server,
-                    context,
-                    "Degraded",
-                    error.reason(),
-                    &error.to_string(),
-                )
-                .await?;
-            }
-
-            State::Complete(outcome) => {
-                context
-                    .store
-                    .save_pin(
-                        &uid,
-                        &HostPin {
-                            known_hosts: outcome.known_hosts,
-                            fingerprint: outcome.fingerprint,
-                            address: address.to_string(),
-                            ssh_port: server.spec.ssh.port,
-                        },
-                    )
-                    .await?;
-
-                if outcome.architecture.is_empty() {
-                    server_status(server, context, "Pending", "HostKeyPinned", "First-seen host key persisted; installation will use strict host-key verification.").await?;
-                } else {
-                    server_status(
-                        server,
-                        context,
-                        "Ready",
-                        "Enrolled",
-                        "Edge runtime installed and SSH host key pinned.",
-                    )
-                    .await?;
-                }
-            }
+        if enrollment_current(server, context)? {
+            return pinned_status(server, context, pin, true).await;
         }
-    } else if server.status.as_ref().is_some_and(|s| s.phase != "Ready") {
-        server_status(
-            server,
-            context,
-            "Ready",
-            "Enrolled",
-            "Previously enrolled runtime configuration is current.",
-        )
-        .await?;
+    }
+
+    let request = request_for(server, Operation::Enroll, address, pin.as_ref());
+    let enrolled_revision = enrollment_revision(server, &context.resources.image)?;
+    // A verified enrollment starts a new cycle. Reverting a failed SSH
+    // edit must not reuse a completed Job from before the edit.
+    let previous = server
+        .status
+        .as_ref()
+        .and_then(|status| status.last_enrollment_time.as_deref())
+        .unwrap_or_default();
+    let revision = format!("enroll:{enrolled_revision}:{previous}");
+    let state = jobs::run(
+        &context.client,
+        &context.resources,
+        server,
+        &request,
+        &revision,
+    )
+    .await?;
+
+    match state {
+        State::Pending => {
+            server_status(
+                server,
+                context,
+                "Pending",
+                "Enrolling",
+                "Checking the SSH host key and installing the pinned edge runtime.",
+            )
+            .await?;
+        }
+        State::Failed(error) => {
+            server_status(
+                server,
+                context,
+                "Degraded",
+                error.reason(),
+                &error.to_string(),
+            )
+            .await?;
+        }
+        State::Complete(outcome) => {
+            let pin = HostPin {
+                known_hosts: outcome.known_hosts,
+                fingerprint: outcome.fingerprint,
+                address: address.to_string(),
+                ssh_port: server.spec.ssh.port,
+            };
+            context.store.save_pin(&uid, &pin).await?;
+
+            pinned_status(server, context, &pin, !outcome.architecture.is_empty()).await?;
+        }
     }
 
     Ok(())
@@ -236,19 +230,22 @@ pub(super) async fn delete_server(server: &Server, context: &Context) -> Result<
     }
 
     let uid = server.uid().context("Server UID missing")?;
-    let abandon = force_delete(server);
-    let mut complete = true;
-    for record in context
-        .store
-        .records(&format!("{SERVER_LABEL}={}", server.name_any()))
-        .await?
-    {
-        if record.publication.server_uid == uid {
-            complete &= cleanup_publication(&record, context, abandon).await?;
-        }
+
+    // A finalizer patch can fail after deleting the pin. This checkpoint
+    // makes that retry local only, without relaxing the missing-pin rule.
+    if cleanup_complete(server) {
+        context.store.delete_pin(&uid).await?;
+
+        return set_finalizer(&Api::<Server>::all(context.client.clone()), server, false).await;
     }
 
-    if !complete {
+    let abandon = force_delete(server);
+    let selector = format!("{SERVER_LABEL}={}", server.name_any());
+    let mut records = context.store.records(&selector).await?;
+    records.retain(|record| record.publication.server_uid == uid);
+    let complete = cleanup_publications(&records, context, abandon).await?;
+
+    if !complete || remote_operations_running(context, &selector, &server.name_any(), &uid).await? {
         return server_status(
             server,
             context,
@@ -259,13 +256,28 @@ pub(super) async fn delete_server(server: &Server, context: &Context) -> Result<
         .await;
     }
 
-    if remote_operations_running(context, &format!("{SERVER_LABEL}={}", server.name_any())).await? {
-        return Ok(());
+    let pin = if abandon {
+        None
+    } else {
+        context.store.pin(&uid).await?
+    };
+
+    if !abandon && pin.is_none() && expects_pin(server) {
+        return server_status(
+            server,
+            context,
+            "Deleting",
+            "HostPinMissing",
+            &Diagnostic::HostPinMissing.to_string(),
+        )
+        .await;
     }
 
-    if !abandon && let Some(pin) = context.store.pin(&uid).await? {
+    if let Some(pin) = pin {
+        verify_pin(server, &pin)?;
+        let target = pinned_server(server.clone(), &pin);
         let request = request_for(
-            server,
+            &target,
             Operation::Uninstall,
             pin.address.parse()?,
             Some(&pin),
@@ -273,14 +285,21 @@ pub(super) async fn delete_server(server: &Server, context: &Context) -> Result<
         match jobs::run(
             &context.client,
             &context.resources,
-            server,
+            &target,
             &request,
             "uninstall",
         )
         .await?
         {
             State::Pending => {
-                return server_status(server, context, "Deleting", "CleanupPending", "Remote uninstall is pending; force-delete explicitly abandons remote resources.").await;
+                return server_status(
+                    server,
+                    context,
+                    "Deleting",
+                    "CleanupPending",
+                    "Remote uninstall is pending. Force-delete explicitly abandons remote resources.",
+                )
+                .await;
             }
 
             State::Failed(error) => return Err(error.into()),
@@ -288,16 +307,65 @@ pub(super) async fn delete_server(server: &Server, context: &Context) -> Result<
         }
     }
 
-    jobs::cleanup(
-        &context.client,
-        &context.config.namespace,
-        &format!("{SERVER_LABEL}={}", server.name_any()),
-    )
-    .await?;
+    jobs::cleanup(&context.client, &context.config.namespace, &selector, &uid).await?;
     context.store.gc_allocations(&uid, &BTreeSet::new()).await?;
     context.store.delete_ledger(&uid).await?;
-    context.store.delete_pin(&uid).await?;
-    set_finalizer(&Api::<Server>::all(context.client.clone()), server, false).await
+
+    server_status(
+        server,
+        context,
+        "Deleting",
+        "CleanupComplete",
+        "Remote cleanup finished or was explicitly abandoned. Removing local state.",
+    )
+    .await
+}
+
+fn cleanup_complete(server: &Server) -> bool {
+    server.metadata.deletion_timestamp.is_some()
+        && server
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == "Deleting" && status.reason == "CleanupComplete")
+}
+
+fn expects_pin(server: &Server) -> bool {
+    server.status.as_ref().is_some_and(|status| {
+        status.host_pin_digest.is_some()
+            || status.enrolled_revision.is_some()
+            || status.phase == "Ready"
+            || matches!(status.reason.as_str(), "HostKeyPinned" | "HostPinMissing")
+    })
+}
+
+pub(super) fn verify_pin(server: &Server, pin: &HostPin) -> Result<()> {
+    if let Some(expected) = server
+        .status
+        .as_ref()
+        .and_then(|s| s.host_pin_digest.as_ref())
+        && *expected != pin.digest()
+    {
+        return Err(jobs::Failure::from(Diagnostic::SshHostKeyMismatch).into());
+    }
+
+    Ok(())
+}
+
+pub(super) fn pinned_server(mut server: Server, pin: &HostPin) -> Server {
+    server.spec.address.clone_from(&pin.address);
+    server.spec.ssh.port = pin.ssh_port;
+
+    server
+}
+
+pub(super) fn enrollment_current(server: &Server, context: &Context) -> Result<bool> {
+    let Some(status) = &server.status else {
+        return Ok(false);
+    };
+
+    Ok(status.phase == "Ready"
+        && status.enrolled_revision.as_ref()
+            == Some(&enrollment_revision(server, &context.resources.image)?))
 }
 
 pub(super) fn request_for(
@@ -322,11 +390,43 @@ pub(super) fn request_for(
     }
 }
 
-pub(super) fn enrollment_revision(server: &Server, context: &Context) -> Result<String> {
+pub(super) fn enrollment_revision(server: &Server, image: &str) -> Result<String> {
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(&json!({
-        "image": context.resources.image, "ssh": server.spec.ssh,
+        "image": image,
+        "address": server.spec.address,
+        "ssh": server.spec.ssh,
         "request": server.annotations().get("tunnellb.io/re-enroll")
     }))?)))
+}
+
+async fn pinned_status(
+    server: &Server,
+    context: &Context,
+    pin: &HostPin,
+    installed: bool,
+) -> Result<()> {
+    let (phase, reason, message) = if installed {
+        (
+            "Ready",
+            "Enrolled",
+            "Edge runtime installed and SSH host key pinned.",
+        )
+    } else {
+        (
+            "Pending",
+            "HostKeyPinned",
+            "First-seen host key persisted. Installation will verify this key.",
+        )
+    };
+    let mut status = server.status.clone().unwrap_or_default();
+    status.host_pin_digest = Some(pin.digest());
+
+    if installed && !enrollment_current(server, context)? {
+        status.last_enrollment_time = Some(k8s_openapi::jiff::Timestamp::now().to_string());
+        status.enrolled_revision = Some(enrollment_revision(server, &context.resources.image)?);
+    }
+
+    write_status(server, context, status, phase, reason, message).await
 }
 
 pub(super) async fn server_status(
@@ -336,20 +436,29 @@ pub(super) async fn server_status(
     reason: &str,
     message: &str,
 ) -> Result<()> {
-    let status = ServerStatus {
-        enrolled_revision: if phase == "Ready" {
-            Some(enrollment_revision(server, context)?)
-        } else {
-            server
-                .status
-                .as_ref()
-                .and_then(|s| s.enrolled_revision.clone())
-        },
-        observed_generation: server.metadata.generation.unwrap_or(0),
-        phase: phase.into(),
-        reason: reason.into(),
-        message: message.into(),
-    };
+    write_status(
+        server,
+        context,
+        server.status.clone().unwrap_or_default(),
+        phase,
+        reason,
+        message,
+    )
+    .await
+}
+
+async fn write_status(
+    server: &Server,
+    context: &Context,
+    mut status: ServerStatus,
+    phase: &str,
+    reason: &str,
+    message: &str,
+) -> Result<()> {
+    status.observed_generation = server.metadata.generation.unwrap_or(0);
+    status.phase = phase.into();
+    status.reason = reason.into();
+    status.message = message.into();
 
     if server.status.as_ref() == Some(&status) {
         return Ok(());

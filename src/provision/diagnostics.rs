@@ -129,7 +129,7 @@ pub enum Diagnostic {
     #[error("owned FRP unit could not be stopped; remote cleanup remains pending")]
     RemoteStop,
     #[error(
-        "SSH host key does not match the stored pin; investigate the host change and explicitly re-enroll."
+        "SSH host key mismatch. Investigate the host change, restore the original pin or explicitly replace this Server."
     )]
     SshHostKeyMismatch,
     #[error(
@@ -176,6 +176,10 @@ pub enum Diagnostic {
     PrivateKeyRead,
     #[error("Stored SSH host-key pin is invalid for this address and port; check the Server pin.")]
     HostPinInvalid,
+    #[error(
+        "The stored SSH host pin is missing. Restore the original pin or explicitly replace this Server."
+    )]
+    HostPinMissing,
     #[error("Could not prepare the SSH workspace; check worker temporary storage and permissions.")]
     Workspace,
     #[error(
@@ -250,6 +254,7 @@ impl Diagnostic {
             Self::Ipv6Loopback => "IPv6LoopbackUnavailable",
             Self::SshAuthentication => "SSHAuthenticationFailed",
             Self::SshHostKeyMismatch => "SSHHostKeyMismatch",
+            Self::HostPinMissing => "HostPinMissing",
             Self::SshTimeout => "SSHTimeout",
             Self::SshConnectionRefused => "SSHConnectionRefused",
             Self::SshUnreachable => "SSHUnreachable",

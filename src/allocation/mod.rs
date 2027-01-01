@@ -2,7 +2,7 @@
 //!
 //! A compatible retry has the same Service namespace/name/UID, Server name/UID
 //! and IPv4 address, and exact set of public `(protocol, port)` pairs. It retains
-//! its control port, which must still satisfy the current Server policy.
+//! its sockets across changes to the administrator's allocation policy.
 //! Backend, port-name, PROXY protocol and selection metadata do not own sockets
 //! and may change without reallocating. Changing ownership, address or public
 //! reservations requires explicit release after the old publication is stopped.
@@ -61,9 +61,8 @@ pub struct Allocation {
     pub frp_metrics: bool,
     /// SSH and administrator-reserved ports, protected for both protocols.
     ///
-    /// Keeping this snapshot prevents another Server object for the same host
-    /// from bypassing these exclusions. A compatible retry refreshes its snapshot;
-    /// other live allocations keep their exclusions until refreshed or released.
+    /// Aliases must respect this Server's exclusions. Numbers already in use
+    /// are protected by their leases, including after a policy change.
     pub reserved_ports: BTreeSet<u16>,
 }
 
@@ -87,6 +86,20 @@ impl Allocation {
             && self.server_address == requested.server_address
             && self.ports == requested.ports
             && self.frp_metrics == requested.frp_metrics
+    }
+
+    fn same_server(&self, other: &Self) -> bool {
+        self.server_name == other.server_name
+            && self.server_uid == other.server_uid
+            && self.server_address == other.server_address
+    }
+
+    fn sockets(&self) -> impl Iterator<Item = u16> + '_ {
+        self.ports
+            .iter()
+            .map(|port| port.port)
+            .chain([self.control_port])
+            .chain(self.metrics_port())
     }
 
     fn shares_server_with(&self, other: &Self) -> bool {
@@ -270,12 +283,16 @@ impl Ledger {
         // A capacity error permits assignment elsewhere. Validate every stored
         // lease first, so corruption cannot be mistaken for an unavailable edge.
         self.validate()?;
-        let mut next = self.clone();
-        let existing_control = if let Some(existing) = next.allocations.get(publication_id) {
+        let existing_control = if let Some(existing) = self.allocations.get(publication_id) {
             ensure!(
                 existing.compatible_with(&requested),
                 "publication {publication_id} already has a different owner, Server or reservation set"
             );
+            for number in existing.sockets() {
+                ensure!(number != server.spec.ssh.port, "lease overlaps SSH");
+                requested.reserved_ports.remove(&number);
+            }
+
             Some(existing.control_port)
         } else {
             None
@@ -284,28 +301,28 @@ impl Ledger {
         let mut occupied = BTreeSet::new();
         let mut excluded = requested.reserved_ports.clone();
 
-        for (id, existing) in &next.allocations {
+        for (id, existing) in &self.allocations {
             if id == publication_id || !existing.shares_server_with(&requested) {
                 continue;
             }
 
-            ensure!(
-                !requested.reserved_ports.contains(&existing.control_port)
-                    && existing
-                        .metrics_port()
-                        .is_none_or(|port| !requested.reserved_ports.contains(&port))
-                    && existing
-                        .ports
-                        .iter()
-                        .all(|p| !requested.reserved_ports.contains(&p.port)),
-                AllocationConflict::ReservedPorts {
-                    publication_id: id.clone()
-                }
-            );
-            occupied.extend(existing.ports.iter().map(|p| p.port));
-            occupied.insert(existing.control_port);
-            occupied.extend(existing.metrics_port());
-            excluded.extend(&existing.reserved_ports);
+            let same_server = existing.same_server(&requested);
+
+            for number in existing.sockets() {
+                ensure!(
+                    number != server.spec.ssh.port
+                        && (same_server || !requested.reserved_ports.contains(&number)),
+                    AllocationConflict::ReservedPorts {
+                        publication_id: id.clone()
+                    }
+                );
+                occupied.insert(number);
+                requested.reserved_ports.remove(&number);
+            }
+
+            if !same_server {
+                excluded.extend(&existing.reserved_ports);
+            }
         }
 
         for port in &requested.ports {
@@ -318,32 +335,31 @@ impl Ledger {
         // Check other owners first, then include our own public numbers. This
         // allows TCP+UDP within one publication while keeping control distinct.
         occupied.extend(requested.ports.iter().map(|p| p.port));
-        let available = |port| !excluded.contains(&port) && !occupied.contains(&port);
-        let control_available = |port: u16| {
-            available(port)
-                && (!requested.frp_metrics
-                    || port
-                        .checked_add(1)
-                        .is_some_and(|metrics| metrics <= range.end && available(metrics)))
-        };
         requested.control_port = match existing_control {
-            Some(port) => {
-                ensure!(
-                    (range.start..=range.end).contains(&port) && control_available(port),
-                    "existing TCP control port {port} is outside the range or no longer available"
-                );
-                port
-            }
-
+            Some(port) => port,
             None => (range.start..=range.end)
-                .find(|&port| control_available(port))
+                .find(|&control| {
+                    range.accepts(control, requested.frp_metrics, |port| {
+                        !excluded.contains(&port) && !occupied.contains(&port)
+                    })
+                })
                 .ok_or(AllocationConflict::ControlRangeExhausted)?,
         };
         requested.validate()?;
         let control_port = requested.control_port;
-        next.allocations
+
+        // Refresh the policy atomically for this Server. Removing a reservation
+        // must make the number usable without waiting for every Service to run.
+        for allocation in self.allocations.values_mut() {
+            if allocation.same_server(&requested) {
+                allocation
+                    .reserved_ports
+                    .clone_from(&requested.reserved_ports);
+            }
+        }
+
+        self.allocations
             .insert(publication_id.to_owned(), requested);
-        *self = next;
 
         Ok(control_port)
     }
@@ -392,9 +408,7 @@ impl Ledger {
         let mut scopes = BTreeMap::<String, (BTreeSet<u16>, BTreeSet<u16>)>::new();
 
         for (id, allocation) in &self.allocations {
-            let mut ports: BTreeSet<_> = allocation.ports.iter().map(|p| p.port).collect();
-            ports.insert(allocation.control_port);
-            ports.extend(allocation.metrics_port());
+            let ports: BTreeSet<_> = allocation.sockets().collect();
 
             for identity in [
                 format!("name:{}", allocation.server_name),

@@ -159,35 +159,47 @@ fn own_public_ports_can_exhaust_control_range_without_leaking_reservations() {
 }
 
 #[test]
-fn newly_declared_exclusions_cannot_overlap_existing_public_or_control_ports() {
-    let server = server();
+fn policy_changes_only_restrict_new_leases_without_blocking_unrelated_ports() {
+    let mut server = server();
+    server.spec.reserved_ports.push(8080);
     let mut ledger = Ledger::default();
     ledger
         .allocate("a", &service("a", &[(Protocol::Udp, 443)]), &server)
         .unwrap();
 
-    for port in [443, 20000] {
-        for ssh in [false, true] {
-            let mut changed = server.clone();
+    let mut changed = server.clone();
+    changed.spec.reserved_ports = vec![443, 20000, 20001, 20002, 8888];
+    let next = service("b", &[(Protocol::Tcp, 8080)]);
 
-            if ssh {
-                changed.spec.ssh.port = port;
-            } else {
-                changed.spec.reserved_ports = vec![port];
-            }
+    for port in [443, 20000, 20001] {
+        let mut ssh = changed.clone();
+        ssh.spec.ssh.port = port;
+        let error = assert_rejected(&mut ledger, "b", &next, &ssh);
 
-            let error = assert_rejected(
-                &mut ledger,
-                "b",
-                &service("b", &[(Protocol::Tcp, 8080)]),
-                &changed,
-            );
-            assert!(matches!(
-                error.downcast_ref::<AllocationConflict>(),
-                Some(AllocationConflict::ReservedPorts { .. })
-            ));
-        }
+        assert!(matches!(
+            error.downcast_ref::<AllocationConflict>(),
+            Some(AllocationConflict::ReservedPorts { .. }),
+        ));
     }
+
+    assert_eq!(ledger.allocate("b", &next, &changed).unwrap(), 20003);
+    assert_eq!(ledger.allocations["a"].control_port, 20000);
+    ledger.validate().unwrap();
+    ledger.release("a");
+
+    for port in [443, 20000, 20001, 20002, 8888] {
+        assert_rejected(
+            &mut ledger,
+            "c",
+            &service("c", &[(Protocol::Tcp, port)]),
+            &changed,
+        );
+    }
+
+    changed.spec.reserved_ports.clear();
+    let released = service("c", &[(Protocol::Tcp, 443)]);
+
+    assert_eq!(ledger.allocate("c", &released, &changed).unwrap(), 20000);
 }
 
 #[test]

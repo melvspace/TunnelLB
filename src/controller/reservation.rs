@@ -109,7 +109,7 @@ pub(super) async fn reserve_publication(
 
 async fn replace_reservation(record: &PublicationRecord, context: &Context) -> Result<()> {
     ensure!(
-        record.applied_hash.is_none() && !record.published,
+        record.provisional(),
         "cannot replace an applied host reservation"
     );
     cleanup_publication(record, context, false).await?;
@@ -124,8 +124,7 @@ pub(super) async fn commit_reservation(
     context: &Context,
 ) -> Result<()> {
     ensure!(
-        control_port == record.publication.control_port
-            || (record.applied_hash.is_none() && !record.published),
+        control_port == record.publication.control_port || record.provisional(),
         "cannot change the control port of an applied publication"
     );
     context

@@ -153,23 +153,27 @@ fn aliases_cannot_bypass_each_others_ssh_or_administrator_exclusions() {
 }
 
 #[test]
-fn policy_changes_cannot_silently_replace_an_existing_control_port() {
+fn policy_changes_preserve_existing_sockets_but_cannot_move_ssh_onto_them() {
     let original = server();
     let service = service("a", &[(Protocol::Tcp, 443)]);
     let mut ledger = Ledger::default();
     ledger.allocate("p", &service, &original).unwrap();
-    let mut changes = vec![original.clone(); 4];
-    changes[0].spec.control_port_range.start = 20001;
-    changes[1].spec.reserved_ports.push(20000);
-    changes[2].spec.ssh.port = 20000;
-    changes[3].spec.reserved_ports.push(443);
+    let mut changed = original.clone();
+    changed.spec.control_port_range.start = 20002;
+    changed.spec.reserved_ports = vec![443, 20000, 20001, 8443];
+    let mut restored: Ledger =
+        serde_json::from_slice(&serde_json::to_vec(&ledger).unwrap()).unwrap();
 
-    for changed in changes {
-        let error = assert_rejected(&mut ledger, "p", &service, &changed);
+    assert_eq!(restored.allocate("p", &service, &changed).unwrap(), 20000,);
+    assert_eq!(
+        restored.allocations["p"].reserved_ports,
+        BTreeSet::from([22, 8443]),
+    );
 
-        if changed.spec.control_port_range.start == 20001 {
-            assert!(error.downcast_ref::<AllocationConflict>().is_none());
-        }
+    for port in [443, 20000, 20001] {
+        changed.spec.ssh.port = port;
+
+        assert_rejected(&mut restored, "p", &service, &changed);
     }
 
     let mut compatible = original;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller::publication::allocation_server;
 use crate::{allocation::Ledger, controller::reservation::commit_reservation};
 
 fn ledger_object(record: &PublicationRecord, control: u16) -> Value {
@@ -109,4 +110,30 @@ async fn remote_answer_cannot_move_an_applied_publication_control_port() {
             .is_err()
     );
     assert!(queue.lock().unwrap().is_empty());
+}
+
+#[test]
+fn restored_leases_use_the_granted_pair_even_if_current_policy_would_exclude_it() {
+    for metrics in [false, true] {
+        let mut record = record();
+        record.publication.frp_metrics = metrics;
+        let mut server = assigned_server(&record);
+        server.spec.control_port_range = PortRange {
+            start: 29000,
+            end: 29001,
+        };
+        server.spec.reserved_ports = vec![443, 20000, 20001, 8443];
+        let mut ledger = crate::allocation::Ledger::default();
+        let restored = ledger
+            .restore(&allocation_server(&record, &server), &record.publication)
+            .unwrap();
+
+        assert_eq!(restored, 20000);
+        let mut other = record.publication.service.clone();
+        other.uid = "second".into();
+        other.ports[0].port = 8443;
+        assert!(ledger.allocate("new", &other, &server).is_err());
+        other.ports[0].port = 80;
+        assert_eq!(ledger.allocate("new", &other, &server).unwrap(), 29000);
+    }
 }

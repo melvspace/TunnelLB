@@ -1,5 +1,8 @@
 use crate::{
-    api::{MANAGED_LABEL, PUBLICATION_LABEL, Publication, SERVER_LABEL, SERVICE_UID_LABEL, Server},
+    api::{
+        MANAGED_LABEL, PUBLICATION_LABEL, PortRange, Publication, SERVER_LABEL, SERVICE_UID_LABEL,
+        Server,
+    },
     connector::GuardConfig,
     jobs::{self, State},
     provision::Operation,
@@ -21,7 +24,7 @@ use k8s_openapi::{
 use kube::{Api, ResourceExt, api::ListParams};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use super::{
     Context,
@@ -29,6 +32,37 @@ use super::{
     reservation::reserve_publication,
     server::request_for,
 };
+
+/// A confirmed host claim is the authority for its sockets, including when
+/// rebuilding a lost ledger. Authorization and SSH identity still come from
+/// the current Server.
+pub(super) fn allocation_server<'a>(
+    record: &PublicationRecord,
+    server: &'a Server,
+) -> Cow<'a, Server> {
+    if record.provisional() {
+        return Cow::Borrowed(server);
+    }
+
+    let publication = &record.publication;
+    let control = publication.control_port;
+    let last = publication.metrics_port().unwrap_or(control);
+    let mut granted = server.clone();
+    granted.spec.control_port_range = PortRange {
+        start: control,
+        end: last,
+    };
+    granted.spec.reserved_ports.retain(|number| {
+        !(control..=last).contains(number)
+            && !publication
+                .service
+                .ports
+                .iter()
+                .any(|port| port.port == *number)
+    });
+
+    Cow::Owned(granted)
+}
 
 pub(super) async fn ensure_publication(
     record: &mut PublicationRecord,
@@ -53,13 +87,16 @@ pub(super) async fn ensure_publication(
         return Ok(false);
     }
 
-    let control = context.store.allocate(server, &publication).await?;
+    let control = context
+        .store
+        .allocate(&allocation_server(record, server), &publication)
+        .await?;
 
     if control != publication.control_port {
         // A crash can leave the confirmed host selection in the ledger before
         // it reaches the record. No Apply is allowed before reserved is saved.
         ensure!(
-            !record.reserved && record.applied_hash.is_none() && !record.published,
+            record.provisional(),
             "publication lease differs from persisted control port"
         );
         record.publication.control_port = control;

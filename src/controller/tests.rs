@@ -31,6 +31,7 @@ const OPERATOR: &str = "operator";
 const TENANT: &str = "application";
 
 mod backends;
+mod conditions;
 mod diagnostics;
 mod reservations;
 mod selectors;

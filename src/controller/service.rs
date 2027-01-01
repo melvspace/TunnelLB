@@ -9,18 +9,16 @@ use k8s_openapi::api::{
     apps::v1::Deployment,
     core::v1::{Namespace, Node, Service},
 };
-use kube::{
-    Api, ResourceExt,
-    api::{ListParams, Patch, PatchParams},
-    runtime::controller::Action,
-};
-use serde_json::{Value, json};
+use kube::{Api, ResourceExt, api::ListParams, runtime::controller::Action};
 use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
 
 use super::{
     Context, ReconcileError,
     backends::verified_backends,
-    cleanup::{cleanup_publication, terminate_connector, terminate_connectors},
+    cleanup::{
+        cleanup_publication, cleanup_publications, terminate_connector, terminate_connectors,
+    },
+    conditions::{patch_condition, published_ips, service_condition},
     kubernetes::{force_delete, has_finalizer, set_finalizer},
     publication::{connector_matches, ensure_publication, publication_hash, publication_id},
     reservation::ReservationConflict,
@@ -57,11 +55,7 @@ pub(super) async fn reconcile_service(
     );
 
     match result {
-        Ok(()) => Ok(if is_managed(&service) || has_finalizer(service.as_ref()) {
-            context.action()
-        } else {
-            Action::await_change()
-        }),
+        Ok(()) => Ok(context.action()),
         Err(error) => {
             let failure = error.downcast_ref::<jobs::Failure>();
             let reason = failure.map_or("ReconcileFailed", jobs::Failure::reason);
@@ -90,48 +84,34 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     }
 
     if service.metadata.deletion_timestamp.is_some() || !managed {
-        let mut complete = true;
-        let mut failure = None;
-        for record in &records {
-            match cleanup_publication(record, context, false).await {
-                Ok(cleaned) => complete &= cleaned,
-                Err(error) if error.is::<jobs::Failure>() => {
-                    complete = false;
-                    failure = Some(error);
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        let cleanup = cleanup_publications(&records, context, false).await;
+        let complete = matches!(cleanup, Ok(true));
 
         // Tenant abandonment can detach the Service, never its port lease.
         if !complete && force_delete(service) {
             let stopped = terminate_connectors(&records, context).await?;
 
             if stopped {
-                set_finalizer(&services, service, false).await?;
+                detach_service(&services, service, context).await?;
             }
 
             return Ok(());
         }
 
-        if let Some(error) = failure {
-            return Err(error);
-        }
+        cleanup?;
 
         if complete {
-            if service.metadata.deletion_timestamp.is_none() {
-                service_condition(
-                    service,
-                    context,
-                    false,
-                    "Removed",
-                    "Tunnel publication removed.",
-                    Some(vec![]),
-                )
-                .await?;
-            }
-
-            set_finalizer(&services, service, false).await?;
+            detach_service(&services, service, context).await?;
+        } else if has_finalizer(service) {
+            service_condition(
+                service,
+                context,
+                false,
+                "CleanupPending",
+                "Waiting for connector termination and remote cleanup.",
+                Some(vec![]),
+            )
+            .await?;
         }
 
         return Ok(());
@@ -545,6 +525,34 @@ pub(super) fn server_permitted(server: &Server, service: &ServiceRequest) -> boo
             .is_none_or(|selector| selector.matches(server.labels()))
 }
 
+async fn detach_service(
+    services: &Api<Service>,
+    service: &Service,
+    context: &Context,
+) -> Result<()> {
+    if !has_finalizer(service) {
+        return Ok(());
+    }
+
+    if service.metadata.deletion_timestamp.is_none()
+        && patch_condition(
+            service,
+            context,
+            false,
+            "Removed",
+            "Tunnel publication removed.",
+            Some(vec![]),
+        )
+        .await?
+    {
+        // Updating status changed resourceVersion. The next watch event
+        // confirms this Service is still unmanaged before finalizer removal.
+        return Ok(());
+    }
+
+    set_finalizer(services, service, false).await
+}
+
 pub(super) fn needs_reconciliation(service: &Service) -> bool {
     is_managed(service) || has_finalizer(service)
 }
@@ -554,75 +562,4 @@ pub(super) fn is_managed(service: &Service) -> bool {
         s.type_.as_deref() == Some("LoadBalancer")
             && s.load_balancer_class.as_deref() == Some(CLASS)
     })
-}
-
-pub(super) fn published_ips(records: &[PublicationRecord]) -> Vec<String> {
-    records
-        .iter()
-        .filter(|r| r.published)
-        .map(|r| r.publication.server_address.to_string())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-pub(super) async fn service_condition(
-    service: &Service,
-    context: &Context,
-    ready: bool,
-    reason: &str,
-    message: &str,
-    ips: Option<Vec<String>>,
-) -> Result<()> {
-    let state = if ready { "True" } else { "False" };
-    let previous = service
-        .status
-        .as_ref()
-        .and_then(|s| s.conditions.as_ref())
-        .and_then(|cs| cs.iter().find(|c| c.type_ == "TunnelLBReady"));
-    let transition = previous
-        .filter(|c| c.status == state)
-        .map(|c| c.last_transition_time.0.to_string())
-        .unwrap_or_else(|| k8s_openapi::jiff::Timestamp::now().to_string());
-    let mut conditions: Vec<Value> = service
-        .status
-        .as_ref()
-        .and_then(|s| s.conditions.as_ref())
-        .into_iter()
-        .flatten()
-        .filter(|c| c.type_ != "TunnelLBReady")
-        .map(serde_json::to_value)
-        .collect::<std::result::Result<_, _>>()?;
-    conditions.push(json!({
-        "type": "TunnelLBReady", "status": state, "reason": reason, "message": message,
-        "observedGeneration": service.metadata.generation.unwrap_or(0),
-        "lastTransitionTime": transition,
-    }));
-    let mut status = json!({"conditions": conditions});
-
-    if let Some(ips) = ips {
-        status["loadBalancer"] = json!({"ingress": ips.into_iter().map(|ip| json!({"ip":ip,"ipMode":"Proxy"})).collect::<Vec<_>>()});
-    }
-
-    let current = serde_json::to_value(&service.status)?;
-
-    if status.as_object().is_some_and(|fields| {
-        fields
-            .iter()
-            .all(|(key, value)| current.get(key) == Some(value))
-    }) {
-        return Ok(());
-    }
-
-    let api: Api<Service> = Api::namespaced(
-        context.client.clone(),
-        &service.namespace().unwrap_or_default(),
-    );
-    api.patch_status(
-        &service.name_any(),
-        &PatchParams::apply("tunnellb"),
-        &Patch::Merge(json!({"metadata": {"uid": service.uid(), "resourceVersion": service.resource_version()}, "status": status})),
-    )
-    .await?;
-    Ok(())
 }

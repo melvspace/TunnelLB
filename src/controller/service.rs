@@ -20,11 +20,9 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
 use super::{
     Context, ReconcileError,
     backends::verified_backends,
+    cleanup::{cleanup_publication, terminate_connector, terminate_connectors},
     kubernetes::{force_delete, has_finalizer, set_finalizer},
-    publication::{
-        cleanup_publication, connector_matches, ensure_publication, publication_hash,
-        publication_id, terminate_connector,
-    },
+    publication::{connector_matches, ensure_publication, publication_hash, publication_id},
     reservation::ReservationConflict,
 };
 
@@ -103,10 +101,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
 
         // Tenant abandonment can detach the Service, never its port lease.
         if !complete && force_delete(service) {
-            let mut stopped = true;
-            for record in &records {
-                stopped &= terminate_connector(&record.publication, context).await?;
-            }
+            let stopped = terminate_connectors(&records, context).await?;
 
             if stopped {
                 set_finalizer(&services, service, false).await?;
@@ -166,9 +161,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     let request = match validation::service_request(service, &ns) {
         Ok(request) => request,
         Err(error) => {
-            for record in &records {
-                terminate_connector(&record.publication, context).await?;
-            }
+            terminate_connectors(&records, context).await?;
 
             return service_condition(
                 service,
@@ -192,9 +185,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             Err(error)
         }
         Err(error) => {
-            for record in &records {
-                terminate_connector(&record.publication, context).await?;
-            }
+            terminate_connectors(&records, context).await?;
 
             return service_condition(
                 service,

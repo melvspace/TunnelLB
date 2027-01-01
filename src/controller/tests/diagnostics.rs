@@ -796,3 +796,23 @@ fn enrollment_is_bound_to_the_approved_ssh_endpoint() {
         approved
     );
 }
+
+#[tokio::test]
+async fn connector_revocation_continues_after_an_api_error_on_a_sibling() {
+    let first = record();
+    let mut second = record();
+    second.publication.server_uid = "server-two".into();
+    second.publication.id = publication_id("service-uid", "server-two");
+    let mut exchanges = vec![Exchange::reply(
+        "GET",
+        path("deployments", &first.publication.id),
+        503,
+        status(503),
+    )];
+    exchanges.extend(connector_termination(&second, true, true));
+    let (context, queue) = mock(exchanges);
+    let result = crate::controller::cleanup::terminate_connectors(&[first, second], &context).await;
+
+    assert!(result.is_err());
+    assert!(queue.lock().unwrap().is_empty());
+}

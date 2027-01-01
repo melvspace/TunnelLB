@@ -23,14 +23,15 @@ use std::{
 use tokio::sync::Mutex;
 
 mod backends;
+mod cleanup;
 mod health;
 mod kubernetes;
 mod publication;
 mod reservation;
 mod server;
 mod service;
+use cleanup::cleanup_publication;
 use health::serve_health;
-use publication::cleanup_publication;
 pub use publication::publication_id;
 use server::reconcile_server;
 use service::{is_managed, reconcile_service};

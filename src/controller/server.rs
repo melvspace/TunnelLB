@@ -18,8 +18,8 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::Arc};
 
 use super::{
     Context, ReconcileError,
+    cleanup::{cleanup_publications, remote_operations_running, terminate_connectors},
     kubernetes::{force_delete, has_finalizer, set_finalizer},
-    publication::{cleanup_publications, remote_operations_running, terminate_connector},
 };
 
 pub(super) async fn reconcile_server(
@@ -105,17 +105,15 @@ pub(super) async fn server_inner(server: &Server, context: &Context) -> Result<(
         .iter()
         .any(|other| other.uid() != server.uid() && other.spec.address == server.spec.address)
     {
-        for record in context
+        let mut records = context
             .store
             .records(&format!("{SERVER_LABEL}={}", server.name_any()))
-            .await?
-        {
-            if server.uid().as_deref() == Some(&record.publication.server_uid)
+            .await?;
+        records.retain(|record| {
+            server.uid().as_deref() == Some(&record.publication.server_uid)
                 && record.publication.server_address == address
-            {
-                terminate_connector(&record.publication, context).await?;
-            }
-        }
+        });
+        terminate_connectors(&records, context).await?;
 
         return server_status(
             server,

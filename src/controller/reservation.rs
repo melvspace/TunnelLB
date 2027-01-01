@@ -9,9 +9,7 @@ use crate::{
 };
 
 use super::{
-    Context,
-    publication::{cleanup_publication, publication_hash},
-    server::request_for,
+    Context, cleanup::cleanup_publication, publication::publication_hash, server::request_for,
 };
 
 #[derive(Debug, thiserror::Error)]

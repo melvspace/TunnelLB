@@ -134,6 +134,7 @@ fn mock(exchanges: Vec<Exchange>) -> (Arc<Context>, Arc<StdMutex<VecDeque<Exchan
             },
             client,
             config,
+            conflicts: Default::default(),
             serial: Mutex::new(()),
         }),
         queue,

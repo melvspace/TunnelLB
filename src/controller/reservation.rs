@@ -1,8 +1,13 @@
 //! The host arbitrates shared ports; local state must commit its answer before Apply.
 use anyhow::{Context as _, Result, ensure};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use crate::{
-    api::Server,
+    api::{PortRange, Publication, Server, ServiceRequest},
     jobs::{self, State},
     provision::{AllocationOutcome, Operation, ReservationRequest},
     store::{HostPin, PublicationRecord},
@@ -12,12 +17,71 @@ use super::{
     Context, cleanup::cleanup_publication, publication::publication_hash, server::request_for,
 };
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum ReservationConflict {
     #[error("Public port {0} is already reserved or listening on the shared host.")]
     Port(u16),
     #[error("No free tunnel control port remains in this Server's controlPortRange.")]
     ControlRange,
+}
+
+/// A short-lived placement hint, never a lease. Losing it on restart can
+/// cause an extra Reserve, which still goes through host arbitration.
+#[derive(Default)]
+pub(super) struct RecentConflicts {
+    entries: Mutex<BTreeMap<String, Rejection>>,
+}
+
+struct Rejection {
+    reason: ReservationConflict,
+    range: PortRange,
+    server_generation: Option<i64>,
+    until: Instant,
+}
+
+impl RecentConflicts {
+    pub(super) fn remember(
+        &self,
+        publication: &Publication,
+        server: &Server,
+        reason: ReservationConflict,
+    ) {
+        let now = Instant::now();
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, entry| entry.until > now);
+        entries.insert(
+            publication.id.clone(),
+            Rejection {
+                reason,
+                range: server.spec.control_port_range,
+                server_generation: server.metadata.generation,
+                until: now + Duration::from_secs(600),
+            },
+        );
+    }
+
+    pub(super) fn active(
+        &self,
+        id: &str,
+        server: &Server,
+        request: &ServiceRequest,
+    ) -> Option<ReservationConflict> {
+        if !request.servers.is_empty() {
+            return None;
+        }
+
+        let entries = self.entries.lock().unwrap();
+        let rejection = entries.get(id)?;
+        let applies = match rejection.reason {
+            ReservationConflict::Port(number) => request.ports.iter().any(|p| p.port == number),
+            ReservationConflict::ControlRange => {
+                rejection.range == server.spec.control_port_range
+                    && rejection.server_generation == server.metadata.generation
+            }
+        };
+
+        (applies && rejection.until > Instant::now()).then_some(rejection.reason)
+    }
 }
 
 impl ReservationConflict {

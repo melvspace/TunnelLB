@@ -85,6 +85,7 @@ struct Context {
     store: Store,
     config: Config,
     resources: ResourceOptions,
+    conflicts: reservation::RecentConflicts,
     // The chart runs one replica. Serializing both controllers makes multi-step
     // local transitions deterministic; persisted ledgers additionally use CAS.
     serial: Mutex<()>,
@@ -112,6 +113,7 @@ pub async fn run(config: Config) -> Result<()> {
         },
         client: client.clone(),
         config: config.clone(),
+        conflicts: Default::default(),
         serial: Mutex::new(()),
     });
     // Fail startup on missing CRDs/RBAC, instead of reporting a healthy idle loop.

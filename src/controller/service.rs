@@ -13,7 +13,7 @@ use super::{
     Context, ReconcileError,
     assignment::{Assignments, candidate_address},
     backends::verified_backends,
-    cleanup::{cleanup_publications, terminate_connectors},
+    cleanup::{cleanup_publication, cleanup_publications, terminate_connectors},
     conditions::{patch_condition, published_ips, service_condition},
     kubernetes::{force_delete, has_finalizer, set_finalizer},
     publication::{ensure_publication, publication_hash, publication_id},
@@ -230,14 +230,19 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
     let mut conflict = None;
     let mut candidates = Vec::new();
 
-    for server in &servers {
-        if let Some(address) = candidate_address(server, &servers, &request, &nodes, context)? {
-            candidates.push((server, address));
+    let needs_placement = records.len() < requested
+        || (request.servers.is_empty() && records.iter().any(PublicationRecord::provisional));
+
+    if needs_placement && !assignments.reconfiguring {
+        for server in &servers {
+            if let Some(address) = candidate_address(server, &servers, &request, &nodes, context)? {
+                candidates.push((server, address));
+            }
         }
     }
 
     for &(server, address) in &candidates {
-        if records.len() >= requested || assignments.reconfiguring {
+        if records.len() >= requested {
             break;
         }
 
@@ -250,6 +255,11 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
 
         let server_uid = server.uid().context("Server UID missing")?;
         let id = publication_id(&uid, &server_uid);
+
+        if let Some(reason) = context.conflicts.active(&id, server, &request) {
+            conflict = Some(reason);
+            continue;
+        }
 
         let control_port = match context
             .store
@@ -285,8 +295,18 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
         records.push(record);
     }
 
+    let may_retry_elsewhere = request.servers.is_empty()
+        && candidates.iter().any(|(server, _)| {
+            records
+                .iter()
+                .all(|record| server.metadata.uid.as_ref() != Some(&record.publication.server_uid))
+        });
     let mut ready = records.len() == requested;
     let mut failure = None;
+
+    if ready {
+        conflict = None;
+    }
 
     for record in &mut records {
         if assignments.paused.contains(&record.publication.id) {
@@ -318,6 +338,13 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
                 Ok(reason) => {
                     ready = false;
                     conflict = Some(reason);
+
+                    if may_retry_elsewhere && record.provisional() {
+                        context
+                            .conflicts
+                            .remember(&record.publication, server, reason);
+                        cleanup_publication(record, context, false).await?;
+                    }
                 }
                 Err(error) => match error.downcast::<jobs::Failure>() {
                     Ok(error) => {

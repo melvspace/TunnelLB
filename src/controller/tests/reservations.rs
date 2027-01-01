@@ -172,3 +172,96 @@ async fn orphan_sweep_releases_pre_record_allocations_even_for_live_services() {
 
     assert!(queue.lock().unwrap().is_empty());
 }
+
+#[test]
+fn remote_conflicts_only_defer_automatic_placement_of_the_conflicting_numbers() {
+    use crate::controller::reservation::{RecentConflicts, ReservationConflict};
+
+    let conflicts = RecentConflicts::default();
+    let record = record();
+    let mut server = assigned_server(&record);
+    let publication = &record.publication;
+    let mut service = publication.service.clone();
+    conflicts.remember(publication, &server, ReservationConflict::Port(443));
+
+    assert_eq!(
+        conflicts.active(&publication.id, &server, &service),
+        Some(ReservationConflict::Port(443)),
+    );
+    service.servers = vec!["edge".into()];
+    assert_eq!(conflicts.active(&publication.id, &server, &service), None);
+    service.servers.clear();
+    service.ports[0].port = 8443;
+    assert_eq!(conflicts.active(&publication.id, &server, &service), None);
+
+    conflicts.remember(publication, &server, ReservationConflict::ControlRange);
+
+    assert_eq!(
+        conflicts.active(&publication.id, &server, &service),
+        Some(ReservationConflict::ControlRange),
+    );
+    server.metadata.generation = Some(2);
+    assert_eq!(conflicts.active(&publication.id, &server, &service), None);
+    conflicts.remember(publication, &server, ReservationConflict::ControlRange);
+    server.spec.control_port_range.end += 1;
+    assert_eq!(conflicts.active(&publication.id, &server, &service), None);
+}
+
+#[tokio::test]
+async fn fallback_skips_the_rejected_host_but_respects_explicit_placement() {
+    use crate::controller::reservation::ReservationConflict;
+
+    for explicit in [false, true] {
+        let record = record();
+        let mut service = service();
+        let first = assigned_server(&record);
+        let mut second = first.clone();
+        second.metadata.name = Some("z-fallback".into());
+        second.metadata.uid = Some("alternate".into());
+        second.spec.address = "1.1.1.1".into();
+        second.status.as_mut().unwrap().enrolled_revision =
+            Some(crate::controller::server::enrollment_revision(&second, "tunnellb:test").unwrap());
+
+        if explicit {
+            service.metadata.annotations = Some(BTreeMap::from([(
+                "tunnellb.io/servers".into(),
+                "edge".into(),
+            )]));
+        }
+
+        let target = if explicit { "server-uid" } else { "alternate" };
+        let id = publication_id("service-uid", target);
+        let mut exchanges = ready_backend(&record, &service, &[first.clone(), second]);
+        exchanges[0] = Exchange::get(path("configmaps", ""), list("ConfigMap", vec![]));
+        exchanges.extend([
+            Exchange::reply("GET", path("configmaps", &id), 404, status(404)),
+            Exchange::reply(
+                "GET",
+                path(
+                    "configmaps",
+                    &format!(
+                        "ports-{}",
+                        &hex::encode(Sha256::digest(target.as_bytes()))[..20],
+                    ),
+                ),
+                404,
+                status(404),
+            ),
+            Exchange::inspect("POST", path("configmaps", ""), 503, move |body| {
+                let ledger: Ledger =
+                    serde_json::from_str(body["data"]["ledger.json"].as_str().unwrap()).unwrap();
+                assert_eq!(ledger.allocations[&id].server_uid, target);
+
+                status(503)
+            }),
+        ]);
+        let (context, queue) = mock(exchanges);
+        context
+            .conflicts
+            .remember(&record.publication, &first, ReservationConflict::Port(443));
+
+        let error = service_inner(&service, &context).await.unwrap_err();
+        assert!(error.is::<kube::Error>());
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}

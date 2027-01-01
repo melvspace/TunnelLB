@@ -37,7 +37,7 @@ enum Command {
     Connector {
         #[arg(long)]
         config: PathBuf,
-        #[arg(long, default_value = "0.0.0.0:9090")]
+        #[arg(long, default_value = tunnellb::metrics::DEFAULT_ADDRESS)]
         metrics_address: std::net::SocketAddr,
         #[arg(long, default_value = DEFAULT_READY_PATH)]
         ready: PathBuf,
@@ -396,10 +396,16 @@ mod tests {
         assert_eq!(args.frp_directory, Path::new("/opt/frp"));
         assert!(Cli::try_parse_from(["tunnellb", "ssh-worker", "--request", "r"]).is_err());
         let cli = Cli::try_parse_from(["tunnellb", "connector", "--config", "frpc.toml"]).unwrap();
-        let Command::Connector { ready, .. } = cli.command else {
+        let Command::Connector {
+            ready,
+            metrics_address,
+            ..
+        } = cli.command
+        else {
             panic!("wrong subcommand");
         };
         assert_eq!(ready, Path::new(DEFAULT_READY_PATH));
+        assert_eq!(metrics_address.to_string(), "127.0.0.1:9090");
         let Command::Ready { path } = Cli::try_parse_from(["tunnellb", "ready"]).unwrap().command
         else {
             panic!("wrong subcommand");

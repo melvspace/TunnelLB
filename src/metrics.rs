@@ -15,6 +15,8 @@ use std::time::Duration;
 #[cfg(test)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+pub const DEFAULT_ADDRESS: &str = "127.0.0.1:9090";
+
 type Samples = BTreeMap<String, f64>;
 
 #[derive(Default)]

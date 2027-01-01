@@ -39,13 +39,13 @@ pub struct Config {
     #[arg(
         long,
         env = "TUNNELLB_METRICS_ADDRESS",
-        default_value = "127.0.0.1:9090"
+        default_value = crate::metrics::DEFAULT_ADDRESS
     )]
     pub metrics_address: SocketAddr,
     #[arg(
         long,
         env = "TUNNELLB_CONNECTOR_METRICS_ADDRESS",
-        default_value = "0.0.0.0:9090"
+        default_value = crate::metrics::DEFAULT_ADDRESS
     )]
     pub connector_metrics_address: SocketAddr,
     #[arg(long, env = "TUNNELLB_NAMESPACE", default_value = "tunnellb-system")]

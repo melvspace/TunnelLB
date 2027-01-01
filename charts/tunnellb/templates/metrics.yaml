@@ -2,6 +2,10 @@
 {{- fail "metrics.podMonitor.enabled requires metrics.enabled" }}
 {{- end }}
 {{- if .Values.metrics.enabled }}
+{{- $tag := .Values.image.tag }}
+{{- if and (regexMatch "^v?[0-9]+[.][0-9]+[.][0-9]+$" $tag) (semverCompare "<=0.3.0" $tag) }}
+{{- fail "metrics.enabled requires an image with metrics support. Set image.tag to a compatible version newer than 0.3.0." }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,6 +1,6 @@
 use std::{io, path::Path, process::Stdio, time::Duration};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     process::{Child, Command},
@@ -88,11 +88,11 @@ async fn supervise(
                 registrations.observe(&line);
 
                 if registrations.ready() != was_ready {
+                    markers.refresh(registrations.ready())?;
                     crate::metrics::registration(registrations.ready());
                     tracing::info!(registered = registrations.ready(), "FRP registration state changed");
                 }
 
-                markers.refresh(registrations.ready())?;
                 // Do not re-emit untrusted remote error text (which can include
                 // injected log lines or credentials). Report state transitions
                 // through readiness and preserve bounded memory.
@@ -207,17 +207,25 @@ async fn bounded_line(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
 ) -> Result<Option<String>> {
     let mut buffer = Vec::new();
-    let bytes = reader
-        .take(MAX_LOG_BYTES as u64 + 1)
-        .read_until(b'\n', &mut buffer)
-        .await?;
-    ensure!(bytes <= MAX_LOG_BYTES, "FRP log line exceeds size limit");
+    let mut discarding = false;
 
-    if bytes == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(
-            String::from_utf8(buffer).context("invalid FRP log encoding")?,
-        ))
+    loop {
+        let bytes = (&mut *reader)
+            .take(MAX_LOG_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buffer)
+            .await?;
+
+        if bytes == 0 {
+            return Ok(None);
+        }
+
+        if discarding || bytes > MAX_LOG_BYTES {
+            // Discard the whole record, including any registration-like suffix.
+            discarding = !buffer.ends_with(b"\n");
+            buffer.clear();
+            continue;
+        }
+
+        return Ok(Some(String::from_utf8_lossy(&buffer).into_owned()));
     }
 }

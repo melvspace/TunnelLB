@@ -3,10 +3,16 @@ use std::{fs, path::PathBuf};
 use super::*;
 
 #[tokio::test]
-async fn oversized_logs_are_bounded() {
-    let bytes = vec![b'x'; MAX_LOG_BYTES + 10];
-    let mut reader = BufReader::new(bytes.as_slice());
-    assert!(bounded_line(&mut reader).await.is_err());
+async fn malformed_logs_do_not_terminate_or_desynchronize_the_stream() {
+    let mut bytes = vec![b'x'; MAX_LOG_BYTES * 4];
+    bytes.extend_from_slice(b"[proxy] start proxy success\ninvalid \xff\nvalid\n");
+    let (sender, mut receiver) = mpsc::channel(4);
+    stream_logs(bytes.as_slice(), sender).await;
+
+    let invalid = receiver.recv().await.unwrap().unwrap();
+    assert!(invalid.starts_with("invalid "));
+    assert_eq!(receiver.recv().await.unwrap().unwrap(), "valid\n");
+    assert!(receiver.recv().await.is_none());
 }
 
 #[cfg(target_os = "linux")]

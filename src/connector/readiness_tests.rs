@@ -139,3 +139,18 @@ fn markers_are_removed_on_shutdown() {
     assert!(!path.exists());
     assert!(!directory.path().join("tunnellb-alive").exists());
 }
+
+#[test]
+fn readiness_tolerates_small_clock_steps_but_rejects_far_future_markers() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ready");
+    let file = fs::File::create(&path).unwrap();
+
+    for (offset, expected) in [(2, true), (60, false)] {
+        let modified = SystemTime::now() + Duration::from_secs(offset);
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+
+        assert_eq!(ready(&path).is_ok(), expected);
+    }
+}

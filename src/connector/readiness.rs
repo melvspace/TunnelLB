@@ -20,7 +20,9 @@ const MARKER_MAX_AGE: Duration = Duration::from_secs(15);
 pub fn ready(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path).context("connector is not ready")?;
     ensure!(metadata.is_file(), "readiness marker is not a regular file");
-    let age = SystemTime::now().duration_since(metadata.modified()?)?;
+    let age = SystemTime::now()
+        .duration_since(metadata.modified()?)
+        .unwrap_or_else(|skew| skew.duration());
     ensure!(age <= MARKER_MAX_AGE, "connector health marker is stale");
     Ok(())
 }
@@ -179,16 +181,12 @@ impl Registrations {
             return;
         }
 
-        if control == Some('I') {
-            for proxy in &self.expected {
-                if line
-                    .trim_end()
-                    .ends_with(&format!("[{proxy}] start proxy success"))
-                {
-                    self.registered.insert(proxy.clone());
-                    break;
-                }
-            }
+        if control == Some('I')
+            && let Some(prefix) = line.trim_end().strip_suffix("] start proxy success")
+            && let Some((_, proxy)) = prefix.rsplit_once('[')
+            && self.expected.contains(proxy)
+        {
+            self.registered.insert(proxy.to_owned());
         }
     }
 }

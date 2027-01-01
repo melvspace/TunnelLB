@@ -70,8 +70,24 @@ impl Placement {
                 .iter()
                 .find(|server| server.metadata.uid.as_ref() == Some(uid))
                 .context("assigned Server missing")?;
-            let failure = match update_record(record, server, request, backend_ports, context).await
-            {
+            // A conflict must either retry here or begin teardown. Starting
+            // another Reserve while Remove is pending can reclaim the socket.
+            let has_spare = fallback && record.provisional();
+            let reserve_checks = if has_spare {
+                jobs::Checks::Once
+            } else {
+                jobs::Checks::RetryConflicts
+            };
+            let result = update_record(
+                record,
+                server,
+                request,
+                backend_ports,
+                reserve_checks,
+                context,
+            )
+            .await;
+            let failure = match result {
                 Ok(published) => {
                     placement.ready &= published;
                     continue;
@@ -83,7 +99,7 @@ impl Placement {
             if let Some(reason) = failure.downcast_ref::<ReservationConflict>() {
                 placement.conflict = Some(*reason);
 
-                if fallback && record.provisional() {
+                if has_spare {
                     // One verified spare can replace at most one replica.
                     fallback = false;
                     context
@@ -206,6 +222,7 @@ async fn update_record(
     server: &Server,
     request: &ServiceRequest,
     backend_ports: &[BackendPort],
+    reserve_checks: jobs::Checks,
     context: &Context,
 ) -> Result<bool> {
     // NetworkPolicy follows targetPort changes. The client still dials the
@@ -224,5 +241,5 @@ async fn update_record(
 
     context.store.save_record(record).await?;
 
-    ensure_publication(record, server, context).await
+    ensure_publication(record, server, reserve_checks, context).await
 }

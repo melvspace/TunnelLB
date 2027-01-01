@@ -84,9 +84,14 @@ async fn remote_control_commit_recovers_after_record_write_failure_before_any_ap
             .is_err()
     );
     assert!(
-        !ensure_publication(&mut provisional, &server, &context)
-            .await
-            .unwrap()
+        !ensure_publication(
+            &mut provisional,
+            &server,
+            crate::jobs::Checks::Once,
+            &context
+        )
+        .await
+        .unwrap()
     );
     assert!(!provisional.reserved);
     assert_eq!(provisional.publication.control_port, selected);

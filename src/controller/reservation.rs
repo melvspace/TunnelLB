@@ -98,6 +98,7 @@ pub(super) async fn reserve_publication(
     server: &Server,
     pin: &HostPin,
     generation: &str,
+    checks: jobs::Checks,
     context: &Context,
 ) -> Result<()> {
     let publication = &record.publication;
@@ -116,13 +117,14 @@ pub(super) async fn reserve_publication(
             .control_exclusions(server, publication)
             .await?,
     });
-    let outcome = match jobs::run(
+    let outcome = match Box::pin(jobs::reconcile(
         &context.client,
         &context.resources,
         server,
         &request,
         "reserve",
-    )
+        checks,
+    ))
     .await?
     {
         State::Pending => return Ok(()),

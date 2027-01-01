@@ -654,7 +654,7 @@ async fn missing_deployment_does_not_recreate_connector_until_old_children_are_g
     exchanges.extend(terminating);
     let (context, queue) = mock(exchanges);
     assert!(
-        !ensure_publication(&mut record, &server, &context)
+        !ensure_publication(&mut record, &server, crate::jobs::Checks::Once, &context)
             .await
             .unwrap()
     );
@@ -730,7 +730,7 @@ async fn persisted_removing_record_cannot_resume_apply_when_service_reverts() {
     // Also guard callers of ensure_publication itself, before even lease reads.
     let mut server = Server::new("edge", record.server_spec.clone());
     server.metadata.uid = Some(record.publication.server_uid.clone());
-    let error = ensure_publication(&mut record, &server, &context)
+    let error = ensure_publication(&mut record, &server, crate::jobs::Checks::Once, &context)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("committed to removal"));
@@ -746,13 +746,14 @@ fn worker_job(
     record: Option<&PublicationRecord>,
     failure: Option<&str>,
 ) -> Vec<Exchange> {
-    worker_response(operation, record, failure.map(Err))
+    worker_response(operation, record, failure.map(Err), None)
 }
 
 fn worker_response(
     operation: Operation,
     record: Option<&PublicationRecord>,
     response: Option<Result<crate::provision::Outcome, &str>>,
+    finished_at: Option<&'static str>,
 ) -> Vec<Exchange> {
     let mut exchanges = vec![Exchange::get(path("jobs", ""), list("Job", vec![]))];
 
@@ -799,6 +800,7 @@ fn worker_response(
                     body["status"] = json!({"conditions": [{
                         "type": if succeeded { "Complete" } else { "Failed" },
                         "status": "True",
+                        "lastTransitionTime": finished_at,
                         "reason": if succeeded { "SuccessCriteriaMet" } else { "BackoffLimitExceeded" },
                         "message": "REMOTE_SECRET_SENTINEL",
                     }]});

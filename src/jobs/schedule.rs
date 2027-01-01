@@ -20,6 +20,7 @@ const INITIAL_DELAY: i64 = 60;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Checks {
     Once,
+    RetryConflicts,
     Periodic,
 }
 
@@ -90,16 +91,19 @@ impl Attempt {
         let retry = match state {
             State::Pending => return Ok(None),
             State::Failed(_) => true,
-            State::Complete(outcome) => matches!(
-                outcome.allocation,
-                Some(
-                    AllocationOutcome::PortConflict { .. }
-                        | AllocationOutcome::ControlRangeExhausted
-                ),
-            ),
+            State::Complete(outcome) => {
+                checks == Checks::RetryConflicts
+                    && matches!(
+                        outcome.allocation,
+                        Some(
+                            AllocationOutcome::PortConflict { .. }
+                                | AllocationOutcome::ControlRangeExhausted
+                        ),
+                    )
+            }
         };
 
-        if !retry && checks == Checks::Once {
+        if !retry && checks != Checks::Periodic {
             return Ok(None);
         }
 
@@ -281,7 +285,13 @@ mod tests {
             AllocationOutcome::PortConflict { port: 443 },
             AllocationOutcome::ControlRangeExhausted,
         ] {
-            assert_eq!(follow_up(Some(conflict), Checks::Once).unwrap().retries, 1);
+            assert!(follow_up(Some(conflict.clone()), Checks::Once).is_none());
+            assert_eq!(
+                follow_up(Some(conflict), Checks::RetryConflicts)
+                    .unwrap()
+                    .retries,
+                1,
+            );
         }
     }
 

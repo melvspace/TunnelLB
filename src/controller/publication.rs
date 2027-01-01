@@ -63,6 +63,7 @@ pub(super) fn allocation_server<'a>(
 pub(super) async fn ensure_publication(
     record: &mut PublicationRecord,
     server: &Server,
+    reserve_checks: jobs::Checks,
     context: &Context,
 ) -> Result<bool> {
     ensure!(
@@ -144,7 +145,7 @@ pub(super) async fn ensure_publication(
 
     if !record.reserved {
         let granted = allocation_server(record, server);
-        reserve_publication(record, &granted, &pin, &generation, context).await?;
+        reserve_publication(record, &granted, &pin, &generation, reserve_checks, context).await?;
 
         // Reservation may choose a different control port. Use the newly
         // persisted publication on the next pass before constructing Apply.

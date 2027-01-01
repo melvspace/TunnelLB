@@ -557,7 +557,8 @@ async fn healthy_publications_reconcile_remote_rules_and_preserve_connectors_on_
         ));
         exchanges.extend(healthy_connector(&record));
         let (context, queue) = mock(exchanges);
-        let result = ensure_publication(&mut record, &server, &context).await;
+        let result =
+            ensure_publication(&mut record, &server, crate::jobs::Checks::Once, &context).await;
 
         if failure.is_some() {
             assert!(
@@ -698,9 +699,10 @@ async fn missing_or_replaced_credentials_commit_revocation_before_new_work() {
         exchanges.extend(save_record(&record, &rotating, 200));
         exchanges.extend(connector_termination(&record, true, true));
         let (context, queue) = mock(exchanges);
-        let available = ensure_publication(&mut record, &server, &context)
-            .await
-            .unwrap();
+        let available =
+            ensure_publication(&mut record, &server, crate::jobs::Checks::Once, &context)
+                .await
+                .unwrap();
 
         assert!(!available);
         assert!(queue.lock().unwrap().is_empty());
@@ -902,6 +904,9 @@ async fn conflict_only_releases_a_provisional_publication_for_an_available_spare
                 architecture: "amd64".into(),
                 allocation: Some(AllocationOutcome::PortConflict { port: 443 }),
             })),
+            // Even after the retry deadline there must be no second Reserve
+            // when the next operation is cleanup for an alternate placement.
+            (scenario == "spare").then_some("2020-01-01T00:00:00Z"),
         ));
 
         if scenario == "spare" {

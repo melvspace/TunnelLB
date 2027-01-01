@@ -132,15 +132,7 @@ pub async fn run(
             .iter()
             .filter_map(|pod| super::outcome::worker(&job, pod))
             .collect();
-        let seconds = workers
-            .iter()
-            .filter_map(|s| {
-                Some(
-                    (s.finished_at.as_ref()?.0.as_second() - s.started_at.as_ref()?.0.as_second())
-                        as f64,
-                )
-            })
-            .sum();
+        let seconds = workers.iter().map(|worker| worker_seconds(worker)).sum();
 
         for worker in &workers {
             let reason = if worker.exit_code == 0 {
@@ -173,6 +165,14 @@ pub async fn run(
     }
 
     Ok(state)
+}
+
+pub(super) fn worker_seconds(worker: &k8s_openapi::api::core::v1::ContainerStateTerminated) -> f64 {
+    let (Some(start), Some(finish)) = (&worker.started_at, &worker.finished_at) else {
+        return 0.0;
+    };
+
+    finish.0.duration_since(start.0).as_secs_f64().max(0.0)
 }
 
 /// A pending Job blocks new requests for this Server incarnation across

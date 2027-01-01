@@ -12,7 +12,7 @@ use kube::{
     runtime::{Controller, controller::Action, reflector::ObjectRef, watcher},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     sync::{
         Arc,
@@ -239,25 +239,7 @@ async fn sweep_once(context: &Context) -> Result<()> {
         .list(&ListParams::default().labels("app.kubernetes.io/managed-by=tunnellb"))
         .await
     {
-        snapshot.clear("tunnellb_connector_subprocess_restarts");
-
-        for pod in pods {
-            if let Some(publication) = pod.labels().get(crate::api::PUBLICATION_LABEL) {
-                let Some(status) = pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.container_statuses.as_ref())
-                    .and_then(|statuses| statuses.iter().find(|c| c.name == "connector"))
-                else {
-                    continue;
-                };
-                snapshot.set(
-                    "tunnellb_connector_subprocess_restarts",
-                    &[("publication", publication)],
-                    f64::from(status.restart_count),
-                );
-            }
-        }
+        observe_restarts(&mut snapshot, &pods.items);
     }
 
     snapshot.publish();
@@ -336,6 +318,51 @@ impl Context {
 
 #[cfg(test)]
 mod tests;
+
+fn observe_restarts(snapshot: &mut crate::metrics::Snapshot, pods: &[Pod]) {
+    const RESTARTS: &str = "tunnellb_connector_subprocess_restarts";
+
+    snapshot.clear(RESTARTS);
+    let mut latest = BTreeMap::new();
+
+    for pod in pods {
+        let Some(publication) = pod.labels().get(crate::api::PUBLICATION_LABEL) else {
+            continue;
+        };
+        let Some(status) = &pod.status else {
+            continue;
+        };
+
+        if pod.metadata.deletion_timestamp.is_some()
+            || matches!(status.phase.as_deref(), Some("Succeeded" | "Failed"))
+        {
+            continue;
+        }
+
+        let Some(connector) = status
+            .container_statuses
+            .iter()
+            .flatten()
+            .find(|container| container.name == "connector")
+        else {
+            continue;
+        };
+        let identity = (&pod.metadata.creation_timestamp, &pod.metadata.uid);
+        let entry = latest.entry(publication).or_insert((identity, connector));
+
+        if entry.0 < identity {
+            *entry = (identity, connector);
+        }
+    }
+
+    for (publication, (_, connector)) in latest {
+        snapshot.set(
+            RESTARTS,
+            &[("publication", publication)],
+            f64::from(connector.restart_count),
+        );
+    }
+}
 
 fn observe_inventory(
     servers: &[Server],

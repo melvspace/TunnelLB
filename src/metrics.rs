@@ -30,6 +30,10 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 fn key(labels: &[(&str, &str)]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+
     let labels = labels
         .iter()
         .map(|(name, value)| {
@@ -265,16 +269,16 @@ mod tests {
     fn recovery_and_loss_survive_between_scrapes() {
         initialize_registration();
         let baseline = render();
-        assert!(baseline.contains("tunnellb_connector_registered{} 0"));
-        assert!(baseline.contains("tunnellb_connector_registration_losses_total{} 0"));
-        assert!(baseline.contains("tunnellb_connector_registration_successes_total{} 0"));
+        assert!(baseline.contains("tunnellb_connector_registered 0"));
+        assert!(baseline.contains("tunnellb_connector_registration_losses_total 0"));
+        assert!(baseline.contains("tunnellb_connector_registration_successes_total 0"));
         registration(true);
         registration(false);
         registration(true);
         let output = render();
-        assert!(output.contains("tunnellb_connector_registration_losses_total{} 1"));
-        assert!(output.contains("tunnellb_connector_registration_successes_total{} 2"));
-        assert!(output.contains("tunnellb_connector_registered{} 1"));
+        assert!(output.contains("tunnellb_connector_registration_losses_total 1"));
+        assert!(output.contains("tunnellb_connector_registration_successes_total 2"));
+        assert!(output.contains("tunnellb_connector_registered 1"));
     }
 
     #[test]
@@ -334,11 +338,11 @@ mod regression_tests {
         let mut snapshot = Snapshot::default();
         snapshot.set("snapshot_a", &[], 4.0);
         snapshot.clear("snapshot_b");
-        assert!(render().contains("snapshot_a{} 1"));
+        assert!(render().contains("snapshot_a 1"));
         snapshot.publish();
         let output = render();
-        assert!(output.contains("snapshot_a{} 4"));
-        assert!(!output.contains("snapshot_b{}"));
-        assert!(output.contains("snapshot_restarts{} 3"));
+        assert!(output.contains("snapshot_a 4"));
+        assert!(!output.lines().any(|line| line.starts_with("snapshot_b ")));
+        assert!(output.contains("snapshot_restarts 3"));
     }
 }

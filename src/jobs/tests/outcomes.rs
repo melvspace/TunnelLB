@@ -274,3 +274,23 @@ fn failure_target_remains_pending_until_termination_finishes() {
         1
     );
 }
+
+#[test]
+fn elapsed_time_never_decrements_the_ssh_duration_counter() {
+    use crate::jobs::runtime::worker_seconds;
+
+    for (finished, expected) in [
+        (json!("2026-01-01T00:00:04Z"), 2.0),
+        (json!("2026-01-01T00:00:01Z"), 0.0),
+        (Value::Null, 0.0),
+    ] {
+        let worker = serde_json::from_value(json!({
+            "exitCode": 1,
+            "startedAt": "2026-01-01T00:00:02Z",
+            "finishedAt": finished,
+        }))
+        .unwrap();
+
+        assert_eq!(worker_seconds(&worker), expected);
+    }
+}

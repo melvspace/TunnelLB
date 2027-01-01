@@ -33,6 +33,7 @@ const TENANT: &str = "application";
 mod diagnostics;
 mod reservations;
 mod selectors;
+mod telemetry;
 
 struct Exchange {
     method: &'static str,

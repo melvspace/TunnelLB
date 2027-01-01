@@ -52,6 +52,7 @@ lock
 check_global_owner; check_not_uninstalled
 check_generation_not_revoked
 check_owner; check_binary_owner; check_template
+[ "$expected_unit_digest" = "$unit_digest" ] || fail unit-owner
 read_own_claim
 [ -n "$claim_generation" ] || fail reservation-required
 [ "$claim_generation" = "$generation" ] && [ "$claim_control" = "$control_port" ] && [ "$claim_public" = "$(claimed_ports "$control_port")" ] || fail reservation-conflict

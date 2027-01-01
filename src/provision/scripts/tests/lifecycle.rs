@@ -206,3 +206,25 @@ fn uninstall_fences_empty_host_and_retries_after_inner_owner_is_deleted() {
     assert!(!installed.path("state/server-uid").exists());
     assert!(!installed.active(&request).exists());
 }
+
+#[test]
+fn apply_waits_for_the_enrolled_template_before_committing_a_generation() {
+    let host = TestHost::new();
+    let request = request(Operation::Apply);
+    host.enroll(&request);
+    host.reserve(&request);
+    let template = host.path("systemd/tunnellb-server-uid@.service");
+    let saved = std::fs::read(&template).unwrap();
+    let earlier = b"# Previously enrolled template\n";
+    std::fs::write(&template, earlier).unwrap();
+    std::fs::write(host.path("state/server-uid/unit.sha256"), digest(earlier)).unwrap();
+
+    host.failure(apply_script(&request).unwrap(), "unit-owner");
+    assert!(!host.active(&request).exists());
+    assert!(!host.path("state/server-uid/generations/pub-0123").exists());
+
+    host.enroll(&request);
+    assert_eq!(std::fs::read(&template).unwrap(), saved);
+    host.success(apply_script(&request).unwrap());
+    assert!(host.active(&request).exists());
+}

@@ -25,6 +25,11 @@ pub enum Diagnostic {
         "The worker could not reach the publication's TCP control port within 5 seconds after Apply. Check the Server address, control port, host/provider firewalls and cluster egress; connector readiness is still required."
     )]
     ControlUnreachable,
+    #[serde(rename = "ipv6-loopback")]
+    #[error(
+        "FRP metrics require IPv6 loopback on the edge. Enable ::1 on lo and retry enrollment."
+    )]
+    Ipv6Loopback,
     #[serde(rename = "sudo")]
     #[error("SSH account requires root or noninteractive sudo access")]
     RemoteSudo,
@@ -206,6 +211,7 @@ impl Diagnostic {
             "firewall-cleanup" => Some(Self::FirewallCleanup),
             "firewall-unavailable" => Some(Self::FirewallUnavailable),
             "control-unreachable" => Some(Self::ControlUnreachable),
+            "ipv6-loopback" => Some(Self::Ipv6Loopback),
             "sudo" => Some(Self::RemoteSudo),
             "platform" => Some(Self::RemotePlatform),
             "platform-version" => Some(Self::RemotePlatformVersion),
@@ -241,6 +247,7 @@ impl Diagnostic {
             Self::FirewallCleanup => "FirewallCleanupFailed",
             Self::FirewallUnavailable => "FirewallUnavailable",
             Self::ControlUnreachable => "ControlUnreachable",
+            Self::Ipv6Loopback => "IPv6LoopbackUnavailable",
             Self::SshAuthentication => "SSHAuthenticationFailed",
             Self::SshHostKeyMismatch => "SSHHostKeyMismatch",
             Self::SshTimeout => "SSHTimeout",

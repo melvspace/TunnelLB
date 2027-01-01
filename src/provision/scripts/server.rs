@@ -33,6 +33,18 @@ case "$systemd_version" in ''|*[!0-9]*) fail platform-version ;; esac
         );
     }
 
+    if request.operation == Operation::Enroll
+        || (matches!(request.operation, Operation::Apply | Operation::Reserve)
+            && request.publication.as_ref().is_some_and(|p| p.frp_metrics))
+    {
+        script.push_str(
+            r#"
+command -v ip >/dev/null || fail prerequisites
+ip -6 -o address show dev lo up | grep -Eq ' inet6 ::1/128( |$)' || fail ipv6-loopback
+"#,
+        );
+    }
+
     if request.operation == Operation::Enroll {
         script.push_str(
             r#"

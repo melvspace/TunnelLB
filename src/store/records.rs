@@ -29,6 +29,34 @@ pub struct PublicationRecord {
     pub credential_generation: Option<String>,
 }
 
+impl PublicationRecord {
+    pub(crate) fn provisional(&self) -> bool {
+        !self.reserved && self.applied_hash.is_none() && !self.published
+    }
+
+    fn check_transition(&self, desired: &Self) -> Result<()> {
+        ensure_same_publication_owner(&self.publication, &desired.publication)?;
+        ensure!(
+            !self.removing || desired.removing,
+            "cannot undo a committed removal",
+        );
+        ensure!(
+            self.credential_generation.is_none()
+                || self.credential_generation == desired.credential_generation,
+            "cannot overwrite the publication credential generation",
+        );
+        ensure!(
+            (!self.published || desired.published)
+                && (!self.reserved || desired.reserved)
+                && (self.provisional()
+                    || self.publication.control_port == desired.publication.control_port),
+            "cannot roll back a confirmed publication",
+        );
+
+        Ok(())
+    }
+}
+
 impl Store {
     pub async fn records(&self, label_selector: &str) -> Result<Vec<PublicationRecord>> {
         let mut selector = format!("{MANAGED_LABEL}=tunnellb,{KIND_LABEL}=publication");
@@ -68,7 +96,7 @@ impl Store {
             let result = match existing {
                 Some(mut object) => {
                     let previous = self.read_record(&object, Some(id))?;
-                    ensure_same_publication_owner(&previous.publication, &record.publication)?;
+                    previous.check_transition(record)?;
                     resource_version(&object.metadata)?;
 
                     if config_map_value(&object, "record.json")? == encoded {

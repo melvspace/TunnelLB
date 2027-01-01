@@ -134,3 +134,33 @@ async fn foreign_or_unversioned_record_is_never_overwritten_or_deleted() {
         }
     }
 }
+
+#[tokio::test]
+async fn stale_writers_cannot_undo_cleanup_rotate_credentials_or_move_confirmed_ports() {
+    for transition in ["removing", "generation", "control", "reserved", "published"] {
+        let mut current = record();
+        current.reserved = true;
+        current.published = true;
+        current.credential_generation = Some("previous".into());
+        let mut stale = current.clone();
+
+        match transition {
+            "removing" => current.removing = true,
+            "generation" => stale.credential_generation = Some("unrelated".into()),
+            "control" => stale.publication.control_port += 2,
+            "reserved" => stale.reserved = false,
+            "published" => stale.published = false,
+            _ => unreachable!(),
+        }
+
+        let (store, queue) = mock(vec![Exchange::reply(
+            "GET",
+            &path("configmaps", ID),
+            200,
+            json!(record_object(&current, "2")),
+        )]);
+
+        assert!(store.save_record(&stale).await.is_err(), "{transition}");
+        assert!(queue.lock().unwrap().is_empty());
+    }
+}

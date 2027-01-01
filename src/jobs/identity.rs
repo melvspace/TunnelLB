@@ -24,6 +24,7 @@ pub(super) fn request_hash(bytes: &[u8], revision: &str) -> String {
 }
 
 /// Binds an artifact to one request, Server incarnation, and namespace.
+#[derive(Clone)]
 pub(super) struct Identity {
     pub(super) namespace: String,
     pub(super) name: String,

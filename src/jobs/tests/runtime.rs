@@ -157,7 +157,8 @@ fn earlier_job() -> Job {
         .job
 }
 
-async fn reconcile(exchanges: Vec<Exchange>) -> Result<State> {
+async fn reconcile(mut exchanges: Vec<Exchange>) -> Result<State> {
+    exchanges.insert(0, Exchange::list("jobs", json!([])));
     let (client, queue) = mock(exchanges);
     let result = run(&client, &options(), &server(), &request(), "revision").await;
     assert!(queue.lock().unwrap().is_empty());
@@ -241,10 +242,11 @@ async fn owner_patch_conflict_rejects_replaced_or_modified_artifact() {
 
 #[tokio::test]
 async fn create_order_owner_binding_and_repeated_reconciliation_are_idempotent() {
-    let mut exchanges = before_create(json!([]));
+    let mut exchanges = vec![Exchange::list("jobs", json!([]))];
+    exchanges.extend(before_create(json!([])));
     exchanges.extend(created_artifacts());
     exchanges.extend([
-        Exchange::get("jobs", job()),
+        Exchange::list("jobs", json!([job()])),
         Exchange::get("secrets", attached(secret())),
         Exchange::get("networkpolicies", attached(policy())),
     ]);
@@ -442,4 +444,20 @@ async fn cleanup_does_not_retry_after_concurrent_owner_change() {
     .await
     .unwrap_err();
     assert!(!format!("{error:?}").contains(SECRET));
+}
+
+#[tokio::test]
+async fn stale_or_forged_attempt_metadata_cannot_advance_a_job_series() {
+    let mut invalid = job();
+    invalid
+        .metadata
+        .annotations
+        .as_mut()
+        .unwrap()
+        .insert("tunnellb.io/attempt".into(), "45".into());
+    let (client, queue) = mock(vec![Exchange::list("jobs", json!([invalid]))]);
+    let result = run(&client, &options(), &server(), &request(), "revision").await;
+
+    assert!(result.is_err());
+    assert!(queue.lock().unwrap().is_empty());
 }

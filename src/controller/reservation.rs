@@ -54,13 +54,12 @@ pub(super) async fn reserve_publication(
             .control_exclusions(server, publication)
             .await?,
     });
-    let revision = context.revision("reserve");
     let outcome = match jobs::run(
         &context.client,
         &context.resources,
         server,
         &request,
-        &revision,
+        "reserve",
     )
     .await?
     {

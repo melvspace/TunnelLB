@@ -11,7 +11,10 @@ use k8s_openapi::{
 };
 use kube::ResourceExt;
 
-use super::identity::{Identity, request_hash};
+use super::{
+    identity::{Identity, request_hash},
+    schedule::Attempt,
+};
 use crate::{api, provision, resources};
 
 pub(super) struct Artifacts {
@@ -29,6 +32,16 @@ impl Artifacts {
         server: &api::Server,
         request: &provision::Request,
         revision: &str,
+    ) -> Result<Self> {
+        Self::for_attempt(options, server, request, revision, Attempt::default())
+    }
+
+    pub(super) fn for_attempt(
+        options: &resources::ResourceOptions,
+        server: &api::Server,
+        request: &provision::Request,
+        revision: &str,
+        attempt: Attempt,
     ) -> Result<Self> {
         ensure!(
             server.uid().as_deref() == Some(request.server_uid.as_str())
@@ -85,7 +98,8 @@ impl Artifacts {
             &options.pull_policy,
             &options.service_account,
         ))?;
-        let hash = request_hash(&request_bytes, &worker_revision);
+        let series = request_hash(&request_bytes, &worker_revision);
+        let hash = attempt.hash(&series);
         let name = format!("job-{}", &hash[..32]);
         let identity = Identity {
             namespace: options.namespace.clone(),
@@ -108,6 +122,7 @@ impl Artifacts {
         );
         let mut policy = resources::ssh_policy(&identity.name, address, control_port, options);
         identity.stamp(&mut job.metadata);
+        attempt.stamp(&mut job, &series);
         identity.stamp(&mut policy.metadata);
 
         if let Some(template) = job.spec.as_mut().and_then(|s| s.template.metadata.as_mut()) {

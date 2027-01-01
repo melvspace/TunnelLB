@@ -5,6 +5,7 @@ mod cleanup;
 mod identity;
 mod outcome;
 mod runtime;
+mod schedule;
 
 pub use cleanup::cleanup;
 pub use runtime::run;

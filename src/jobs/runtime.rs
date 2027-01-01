@@ -34,18 +34,27 @@ pub async fn run(
     request: &provision::Request,
     revision: &str,
 ) -> Result<State> {
+    let jobs: Api<Job> = Api::namespaced(client.clone(), &options.namespace);
+    let initial = Artifacts::new(options, server, request, revision)?;
+    let (attempt, observed) = super::schedule::select(&jobs, &initial.identity).await?;
     let Artifacts {
         identity,
         job: wanted_job,
         secret: wanted_secret,
         policy: wanted_policy,
-    } = Artifacts::new(options, server, request, revision)?;
+    } = if attempt == Default::default() {
+        initial
+    } else {
+        Artifacts::for_attempt(options, server, request, revision, attempt)?
+    };
 
-    let jobs: Api<Job> = Api::namespaced(client.clone(), &options.namespace);
     let secrets: Api<Secret> = Api::namespaced(client.clone(), &options.namespace);
     let policies: Api<NetworkPolicy> = Api::namespaced(client.clone(), &options.namespace);
     // Preflight every existing artifact before making any change.
-    let existing_job = get(&jobs, &identity.name).await?;
+    let existing_job = match observed {
+        Some(job) => Some(job),
+        None => get(&jobs, &identity.name).await?,
+    };
     let existing_secret = get(&secrets, &identity.name).await?;
     let existing_policy = get(&policies, &identity.name).await?;
     let job_owner = existing_job.as_ref().map(job_reference).transpose()?;

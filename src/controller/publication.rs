@@ -136,7 +136,6 @@ pub(super) async fn ensure_publication(
 
     let mut failure = None;
 
-    // Reuse the immutable Apply result within each ten-minute revision bucket.
     // Healthy connectors also need remote reconciliation: missing public-port
     // rules do not affect FRP registration. Unchanged Apply repairs UFW without
     // restarting FRP or changing the connector template.
@@ -151,11 +150,8 @@ pub(super) async fn ensure_publication(
     request.server_config = Some(transport::server_config(&publication, &credentials)?);
     request.server_certificate = Some(credentials.certificate_pem.clone());
     request.server_private_key = Some(credentials.private_key_pem.clone());
-    let revision = context.revision(&format!(
-        "apply:{}:{}",
-        record.config_hash,
-        serde_json::to_string(&server.spec.ssh)?
-    ));
+    let revision = format!("apply:{}", record.config_hash);
+
     match jobs::run(
         &context.client,
         &context.resources,
@@ -343,7 +339,7 @@ pub(super) async fn cleanup_publication(
             &context.resources,
             &server,
             &request,
-            &context.revision("remove"),
+            "remove",
         )
         .await?
         {

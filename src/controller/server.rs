@@ -154,7 +154,7 @@ pub(super) async fn server_inner(server: &Server, context: &Context) -> Result<(
             != Some(&enrolled_revision)
     {
         let request = request_for(server, Operation::Enroll, address, pin.as_ref());
-        let revision = context.revision(&format!("enroll:{enrolled_revision}"));
+        let revision = format!("enroll:{enrolled_revision}");
         match jobs::run(
             &context.client,
             &context.resources,
@@ -275,7 +275,7 @@ pub(super) async fn delete_server(server: &Server, context: &Context) -> Result<
             &context.resources,
             server,
             &request,
-            &context.revision("uninstall"),
+            "uninstall",
         )
         .await?
         {

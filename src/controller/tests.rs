@@ -733,7 +733,7 @@ fn worker_job(
     record: Option<&PublicationRecord>,
     failure: Option<&str>,
 ) -> Vec<Exchange> {
-    let mut exchanges = Vec::new();
+    let mut exchanges = vec![Exchange::get(path("jobs", ""), list("Job", vec![]))];
 
     for resource in ["jobs", "secrets", "networkpolicies"] {
         exchanges.push(Exchange::reply(

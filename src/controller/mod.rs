@@ -302,18 +302,6 @@ impl Context {
     {
         Api::namespaced(self.client.clone(), &self.config.namespace)
     }
-
-    fn revision(&self, purpose: &str) -> String {
-        // Each bucket permits a fresh remote reconciliation or failed Job retry.
-        // The revision is not part of connector templates, so healthy pods stay put.
-        format!(
-            "{}:{}:{}:{}",
-            purpose,
-            self.config.image,
-            self.resources.pull_policy,
-            k8s_openapi::jiff::Timestamp::now().as_second() / 600
-        )
-    }
 }
 
 #[cfg(test)]

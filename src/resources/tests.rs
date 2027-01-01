@@ -515,3 +515,98 @@ fn ssh_control_probe_adds_only_the_exact_server_tcp_port() {
         })
     );
 }
+
+#[test]
+fn kubernetes_defaults_do_not_mask_real_connector_drift() {
+    use k8s_openapi::api::apps::v1::Deployment;
+
+    let desired: Deployment = serde_json::from_value(deployment()).unwrap();
+    let mut admitted = desired.clone();
+    let pod = admitted
+        .spec
+        .as_mut()
+        .unwrap()
+        .template
+        .spec
+        .as_mut()
+        .unwrap();
+    pod.host_network = None;
+    pod.host_ipc = None;
+    pod.host_pid = None;
+    pod.dns_policy = Some("ClusterFirst".into());
+
+    for container in pod
+        .containers
+        .iter_mut()
+        .chain(pod.init_containers.iter_mut().flatten())
+    {
+        for mount in container.volume_mounts.iter_mut().flatten() {
+            if mount.read_only == Some(false) {
+                mount.read_only = None;
+            }
+        }
+    }
+
+    assert!(admitted.matches(&desired).unwrap());
+    let mut unsafe_network = admitted.clone();
+    unsafe_network
+        .spec
+        .as_mut()
+        .unwrap()
+        .template
+        .spec
+        .as_mut()
+        .unwrap()
+        .host_network = Some(true);
+    assert!(!unsafe_network.matches(&desired).unwrap());
+
+    admitted
+        .spec
+        .as_mut()
+        .unwrap()
+        .template
+        .spec
+        .as_mut()
+        .unwrap()
+        .automount_service_account_token = None;
+    assert!(!admitted.matches(&desired).unwrap());
+}
+
+#[test]
+fn omitted_empty_ingress_is_equivalent_but_allow_all_is_not() {
+    let desired = connector_policy(&publication(), &backends(), &options());
+    let mut admitted = desired.clone();
+    admitted.spec.as_mut().unwrap().ingress = None;
+    assert!(admitted.matches(&desired).unwrap());
+
+    admitted.spec.as_mut().unwrap().ingress = Some(vec![Default::default()]);
+    assert!(!admitted.matches(&desired).unwrap());
+}
+
+#[test]
+fn connector_policy_repairs_stale_pod_selector_constraints() {
+    let desired = connector_policy(&publication(), &backends(), &options());
+    let mut actual = desired.clone();
+    let selector = actual.spec.as_mut().unwrap().pod_selector.as_mut().unwrap();
+    selector
+        .match_labels
+        .as_mut()
+        .unwrap()
+        .insert("stale".into(), "true".into());
+    selector.match_expressions = Some(vec![
+        serde_json::from_value(json!({
+            "key": "other", "operator": "Exists",
+        }))
+        .unwrap(),
+    ]);
+
+    assert!(!actual.matches(&desired).unwrap());
+    let patch = actual.merge_patch(&desired).unwrap();
+    let selector = &patch["spec"]["podSelector"];
+    assert_eq!(selector.get("matchExpressions"), Some(&Value::Null));
+    assert_eq!(selector["matchLabels"].get("stale"), Some(&Value::Null));
+    assert_eq!(
+        selector["matchLabels"][PUBLICATION_LABEL],
+        "publication-123"
+    );
+}

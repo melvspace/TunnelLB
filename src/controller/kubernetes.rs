@@ -1,11 +1,12 @@
 use crate::api::{FINALIZER, MANAGED_LABEL, PUBLICATION_LABEL};
-use anyhow::{Result, ensure};
+use crate::resources::Configuration;
+use anyhow::{Context as _, Result, ensure};
 use kube::{
     Api, Resource, ResourceExt,
     api::{DeleteParams, Patch, PatchParams, PostParams, Preconditions, PropagationPolicy},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::fmt::Debug;
 
 pub(super) fn has_finalizer<K: ResourceExt>(object: &K) -> bool {
@@ -49,7 +50,7 @@ where
 /// match before a field update, and resourceVersion protects concurrent writes.
 pub(super) async fn apply_owned<K>(api: &Api<K>, wanted: &K) -> Result<()>
 where
-    K: Resource<DynamicType = ()> + Clone + Debug + DeserializeOwned + Serialize,
+    K: Resource<DynamicType = ()> + Clone + Debug + DeserializeOwned + Serialize + Configuration,
 {
     if let Some(current) = api.get_opt(&wanted.name_any()).await? {
         ensure!(
@@ -63,15 +64,20 @@ where
             current.meta().deletion_timestamp.is_none(),
             "resource deletion pending"
         );
-        // Merge preserves server defaults and status; absent data keys are not
-        // relied on for security (client Secret has a fixed schema).
-        let mut patch = serde_json::to_value(wanted)?;
-        patch["metadata"]["resourceVersion"] = json!(current.resource_version());
-        let current_json = serde_json::to_value(&current)?;
+        ensure!(
+            current.owner_references().is_empty(),
+            "resource belongs to a different controller",
+        );
 
-        if contains_fields(&current_json, &patch) {
+        if current.matches(wanted)? {
             return Ok(());
         }
+
+        let version = current
+            .resource_version()
+            .context("missing resource version")?;
+        let mut patch = current.merge_patch(wanted)?;
+        patch["metadata"]["resourceVersion"] = json!(version);
 
         api.patch(
             &wanted.name_any(),
@@ -84,19 +90,6 @@ where
     }
 
     Ok(())
-}
-
-pub(super) fn contains_fields(actual: &Value, wanted: &Value) -> bool {
-    match (actual, wanted) {
-        (Value::Object(a), Value::Object(w)) => w
-            .iter()
-            .all(|(k, v)| a.get(k).is_some_and(|x| contains_fields(x, v))),
-        (Value::Array(a), Value::Array(w)) => {
-            a.len() == w.len() && a.iter().zip(w).all(|(a, w)| contains_fields(a, w))
-        }
-
-        _ => actual == wanted,
-    }
 }
 
 pub(super) async fn delete_owned<K>(
@@ -128,8 +121,12 @@ where
                         grace_period_seconds: Some(2),
                         propagation_policy: Some(PropagationPolicy::Foreground),
                         preconditions: Some(Preconditions {
-                            uid: object.uid(),
-                            resource_version: None,
+                            uid: Some(object.uid().context("missing resource UID")?),
+                            resource_version: Some(
+                                object
+                                    .resource_version()
+                                    .context("missing resource version")?,
+                            ),
                         }),
                         ..Default::default()
                     },

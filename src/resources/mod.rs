@@ -3,10 +3,12 @@
 //! Callers provide validated Kubernetes names and immutable, operator-namespace
 //! Secrets. They must install the matching policy before starting the workload.
 
+mod compare;
 mod network_policy;
 mod pod;
 mod workloads;
 
+pub(crate) use compare::Configuration;
 pub use network_policy::{connector_policy, ssh_policy};
 pub use workloads::{connector_deployment, ssh_job};
 

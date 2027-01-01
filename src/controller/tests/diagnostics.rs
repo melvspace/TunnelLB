@@ -188,6 +188,13 @@ async fn failed_apply_or_reserve_reports_diagnostics_and_reconciles_remaining_pu
         (
             Operation::Apply,
             true,
+            "state-read-failed",
+            "ReconcileFailed",
+            "Operation failed and will retry; check Server and SSH Job state.",
+        ),
+        (
+            Operation::Apply,
+            true,
             r#"{"error":"control-unreachable"}"#,
             "ControlUnreachable",
             "SSH Job retry limit exceeded; The worker could not reach the publication's TCP control port within 5 seconds after Apply. Check the Server address, control port, host/provider firewalls and cluster egress; connector readiness is still required.",
@@ -266,18 +273,29 @@ async fn failed_apply_or_reserve_reports_diagnostics_and_reconciles_remaining_pu
                 vec![record_object(&failed), record_object(&healthy)],
             ),
         );
-        exchanges.extend(publication_reads(&failed, false));
+        let api_error = error == "state-read-failed";
 
-        if operation == Operation::Reserve {
-            exchanges.push(ledger(&failed));
-        }
+        if api_error {
+            exchanges.push(Exchange::reply(
+                "GET",
+                path("configmaps", &failed.publication.id),
+                503,
+                status(503),
+            ));
+        } else {
+            exchanges.extend(publication_reads(&failed, false));
 
-        exchanges.extend(worker_job(operation, Some(&failed), Some(error)));
+            if operation == Operation::Reserve {
+                exchanges.push(ledger(&failed));
+            }
 
-        if already_applied {
-            // Failed remote repairs still refresh the local Secret, policy and
-            // Deployment. An initial Apply failure must not start a connector.
-            exchanges.extend(healthy_connector(&failed));
+            exchanges.extend(worker_job(operation, Some(&failed), Some(error)));
+
+            if already_applied {
+                // Failed remote repairs still refresh the local Secret, policy and
+                // Deployment. An initial Apply failure must not start a connector.
+                exchanges.extend(healthy_connector(&failed));
+            }
         }
 
         exchanges.extend(publication_reads(&healthy, true));
@@ -288,9 +306,16 @@ async fn failed_apply_or_reserve_reports_diagnostics_and_reconciles_remaining_pu
             None,
         ));
         exchanges.extend(healthy_connector(&healthy));
-        exchanges.push(service_failure(&service, reason, message, Some(ingress)));
+        exchanges.push(service_failure(
+            &service,
+            reason,
+            message,
+            (!api_error).then_some(ingress),
+        ));
         let (context, queue) = mock(exchanges);
-        reconcile_service(Arc::new(service), context).await.unwrap();
+        let result = reconcile_service(Arc::new(service), context).await;
+
+        assert_eq!(result.is_err(), api_error);
         // The second connector is updated despite the first worker failure.
         assert!(queue.lock().unwrap().is_empty());
     }

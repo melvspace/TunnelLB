@@ -1,5 +1,5 @@
 use crate::{
-    api::{CLASS, Publication, SERVICE_UID_LABEL, Server},
+    api::{CLASS, SERVICE_UID_LABEL, Server},
     jobs,
     store::PublicationRecord,
     validation,
@@ -11,13 +11,12 @@ use std::sync::Arc;
 
 use super::{
     Context, ReconcileError,
-    assignment::{Assignments, candidate_address},
+    assignment::Assignments,
     backends::verified_backends,
-    cleanup::{cleanup_publication, cleanup_publications, terminate_connectors},
+    cleanup::{cleanup_publications, terminate_connectors},
     conditions::{patch_condition, published_ips, service_condition},
     kubernetes::{force_delete, has_finalizer, set_finalizer},
-    publication::{ensure_publication, publication_hash, publication_id},
-    reservation::ReservationConflict,
+    placement::Placement,
 };
 
 pub(super) async fn reconcile_service(
@@ -188,14 +187,14 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
         .reconcile(&request, &servers, &nodes, unavailable, context)
         .await?;
 
-    let mut records = assignments.records;
+    let records = &assignments.records;
 
     if (unavailable || records.is_empty()) && assignments.reconfiguring {
         if let Some(error) = assignments.cleanup_error {
             return Err(error);
         }
 
-        return reconfiguring(service, context, &records).await;
+        return reconfiguring(service, context, records).await;
     }
 
     if unavailable && let Some((reason, message)) = assignments.diagnostic {
@@ -205,7 +204,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             false,
             reason,
             message,
-            Some(published_ips(&records)),
+            Some(published_ips(records)),
         )
         .await;
     }
@@ -221,148 +220,33 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
                 false,
                 "BackendUnavailable",
                 &error.to_string(),
-                Some(published_ips(&records)),
+                Some(published_ips(records)),
             )
             .await;
         }
     };
 
-    let mut conflict = None;
-    let mut candidates = Vec::new();
-
-    let needs_placement = records.len() < requested
-        || (request.servers.is_empty() && records.iter().any(PublicationRecord::provisional));
-
-    if needs_placement && !assignments.reconfiguring {
-        for server in &servers {
-            if let Some(address) = candidate_address(server, &servers, &request, &nodes, context)? {
-                candidates.push((server, address));
-            }
-        }
-    }
-
-    for &(server, address) in &candidates {
-        if records.len() >= requested {
-            break;
-        }
-
-        if records
-            .iter()
-            .any(|record| server.metadata.uid.as_ref() == Some(&record.publication.server_uid))
-        {
-            continue;
-        }
-
-        let server_uid = server.uid().context("Server UID missing")?;
-        let id = publication_id(&uid, &server_uid);
-
-        if let Some(reason) = context.conflicts.active(&id, server, &request) {
-            conflict = Some(reason);
-            continue;
-        }
-
-        let control_port = match context
-            .store
-            .allocate_unpublished(server, &request, &id)
-            .await
-        {
-            Ok(port) => port,
-            Err(error) if error.is::<crate::allocation::AllocationConflict>() => continue,
-            Err(error) => return Err(error),
-        };
-        let publication = Publication {
-            frp_metrics: true,
-            id,
-            server_name: server.name_any(),
-            server_uid,
-            server_address: address,
-            control_port,
-            service: request.clone(),
-        };
-        let record = PublicationRecord {
-            config_hash: publication_hash(&publication, &context.resources)?,
-            publication,
-            server_spec: server.spec.clone(),
-            backend_ports: backend_ports.clone(),
-            applied_hash: None,
-            published: false,
-            removing: false,
-            credential_generation: None,
-            rotating_credentials: false,
-            reserved: false,
-        };
-        context.store.save_record(&record).await?;
-        records.push(record);
-    }
-
-    let may_retry_elsewhere = request.servers.is_empty()
-        && candidates.iter().any(|(server, _)| {
-            records
-                .iter()
-                .all(|record| server.metadata.uid.as_ref() != Some(&record.publication.server_uid))
-        });
-    let mut ready = records.len() == requested;
-    let mut failure = None;
-
-    if ready {
-        conflict = None;
-    }
-
-    for record in &mut records {
-        if assignments.paused.contains(&record.publication.id) {
-            continue;
-        }
-
-        let server = servers
-            .iter()
-            .find(|m| m.uid().as_deref() == Some(record.publication.server_uid.as_str()))
-            .context("assigned Server missing")?;
-        // NetworkPolicy follows targetPort changes. The client still dials the
-        // same ClusterIP and does not restart for ordinary backend Pod churn.
-        let previous_hash = publication_hash(&record.publication, &context.resources)?;
-        record.publication.service = request.clone();
-        record.backend_ports = backend_ports.clone();
-        record.server_spec = server.spec.clone();
-        record.config_hash = publication_hash(&record.publication, &context.resources)?;
-
-        // Names and PROXY mode affect only frpc. The allocation check above
-        // guarantees that frps's immutable configuration remains unchanged.
-        if record.applied_hash.as_ref() == Some(&previous_hash) {
-            record.applied_hash = Some(record.config_hash.clone());
-        }
-
-        context.store.save_record(record).await?;
-        match ensure_publication(record, server, context).await {
-            Ok(published) => ready &= published,
-            Err(error) => match error.downcast::<ReservationConflict>() {
-                Ok(reason) => {
-                    ready = false;
-                    conflict = Some(reason);
-
-                    if may_retry_elsewhere && record.provisional() {
-                        context
-                            .conflicts
-                            .remember(&record.publication, server, reason);
-                        cleanup_publication(record, context, false).await?;
-                    }
-                }
-                Err(error) => match error.downcast::<jobs::Failure>() {
-                    Ok(error) => {
-                        ready = false;
-                        failure = Some(error);
-                    }
-                    Err(error) => return Err(error),
-                },
-            },
-        }
-    }
+    let Placement {
+        ready,
+        conflict,
+        failure,
+    } = Placement::reconcile(
+        &mut assignments,
+        &request,
+        &backend_ports,
+        &servers,
+        &nodes,
+        context,
+    )
+    .await?;
+    let records = &assignments.records;
 
     if let Some(error) = assignments.cleanup_error {
         return Err(error);
     }
 
     if assignments.reconfiguring {
-        return reconfiguring(service, context, &records).await;
+        return reconfiguring(service, context, records).await;
     }
 
     if let Some((reason, message)) = assignments.diagnostic {
@@ -372,7 +256,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             false,
             reason,
             message,
-            Some(published_ips(&records)),
+            Some(published_ips(records)),
         )
         .await;
     }
@@ -384,7 +268,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             false,
             error.reason(),
             &error.to_string(),
-            Some(published_ips(&records)),
+            Some(published_ips(records)),
         )
         .await;
     }
@@ -396,7 +280,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
             false,
             conflict.reason(),
             &conflict.to_string(),
-            Some(published_ips(&records)),
+            Some(published_ips(records)),
         )
         .await;
     }
@@ -429,7 +313,7 @@ pub(super) async fn service_inner(service: &Service, context: &Context) -> Resul
         ready,
         reason,
         message,
-        Some(published_ips(&records)),
+        Some(published_ips(records)),
     )
     .await
 }

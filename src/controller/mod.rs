@@ -28,6 +28,7 @@ mod cleanup;
 mod conditions;
 mod health;
 mod kubernetes;
+mod placement;
 mod publication;
 mod reservation;
 mod server;

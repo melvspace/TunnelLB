@@ -77,7 +77,15 @@ impl Artifacts {
 
         let request_bytes =
             serde_json::to_vec(request).map_err(|_| anyhow!("could not serialize SSH request"))?;
-        let hash = request_hash(&request_bytes, revision);
+        let key = &server.spec.ssh.private_key_secret_ref;
+        let worker_revision = serde_json::to_string(&(
+            revision,
+            key,
+            &options.image,
+            &options.pull_policy,
+            &options.service_account,
+        ))?;
+        let hash = request_hash(&request_bytes, &worker_revision);
         let name = format!("job-{}", &hash[..32]);
         let identity = Identity {
             namespace: options.namespace.clone(),
@@ -89,7 +97,6 @@ impl Artifacts {
         };
 
         let address = SocketAddrV4::new(request.address, request.ssh_port);
-        let key = &server.spec.ssh.private_key_secret_ref;
         let mut job = resources::ssh_job(
             &identity.name,
             address,

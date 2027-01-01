@@ -313,3 +313,25 @@ fn job_default_normalization_preserves_security_requirements() {
         );
     }
 }
+
+#[test]
+fn immutable_jobs_change_identity_when_the_key_reference_or_worker_changes() {
+    let original = artifacts();
+    let mut rotated = server();
+    rotated.spec.ssh.private_key_secret_ref.name = "replacement-key".into();
+    let mut changed = options();
+    changed.service_account = "replacement-worker".into();
+
+    let mut upgraded = options();
+    upgraded.image = "tunnellb:new".into();
+
+    for (target, options) in [
+        (rotated, options()),
+        (server(), changed),
+        (server(), upgraded),
+    ] {
+        let next = Artifacts::new(&options, &target, &request(), "revision").unwrap();
+
+        assert_ne!(original.identity.name, next.identity.name);
+    }
+}

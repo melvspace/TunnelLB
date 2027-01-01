@@ -174,6 +174,15 @@ fn both_workloads_harden_app_and_limit_root_to_the_guard() {
     for resource in [deployment(), job(), ssh_worker_job(Some(21001))] {
         let pod = &resource["spec"]["template"]["spec"];
         assert_eq!(pod["serviceAccountName"], options().service_account);
+        assert_eq!(pod["nodeSelector"]["kubernetes.io/os"], "linux");
+        let affinity = &pod["affinity"]["nodeAffinity"];
+
+        assert_eq!(
+            affinity["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"],
+            json!([{"matchExpressions": [{
+                "key": "kubernetes.io/arch", "operator": "In", "values": ["amd64", "arm64"]
+            }]}]),
+        );
 
         for field in [
             "automountServiceAccountToken",

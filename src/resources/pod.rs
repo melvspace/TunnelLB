@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use k8s_openapi::{
     api::core::v1::{
-        Capabilities, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource, ExecAction, KeyToPath,
+        Affinity, Capabilities, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource, ExecAction,
+        KeyToPath, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm,
         ObjectFieldSelector, PodSecurityContext, PodSpec, Probe, ResourceRequirements,
         SeccompProfile, SecretVolumeSource, SecurityContext, Volume, VolumeMount,
     },
@@ -96,6 +97,11 @@ pub(super) fn pod_spec(
     options: &ResourceOptions,
 ) -> PodSpec {
     PodSpec {
+        node_selector: Some(BTreeMap::from([(
+            "kubernetes.io/os".into(),
+            "linux".into(),
+        )])),
+        affinity: Some(workload_affinity()),
         containers: vec![workload],
         init_containers: Some(vec![guard]),
         volumes: Some(volumes),
@@ -116,6 +122,28 @@ pub(super) fn pod_spec(
             ..Default::default()
         }),
         termination_grace_period_seconds: Some(10),
+        ..Default::default()
+    }
+}
+
+fn workload_affinity() -> Affinity {
+    let architecture = NodeSelectorRequirement {
+        key: "kubernetes.io/arch".into(),
+        operator: "In".into(),
+        values: Some(vec!["amd64".into(), "arm64".into()]),
+    };
+    let supported = NodeSelector {
+        node_selector_terms: vec![NodeSelectorTerm {
+            match_expressions: Some(vec![architecture]),
+            ..Default::default()
+        }],
+    };
+
+    Affinity {
+        node_affinity: Some(NodeAffinity {
+            required_during_scheduling_ignored_during_execution: Some(supported),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }

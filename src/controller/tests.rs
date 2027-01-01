@@ -1034,3 +1034,16 @@ async fn new_publications_persist_private_metrics_without_a_server_option() {
     ));
     assert!(queue.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn unmanaged_events_do_not_issue_kubernetes_requests() {
+    let mut unrelated = service();
+    unrelated.spec.as_mut().unwrap().load_balancer_class = Some("other.io/edge".into());
+    unrelated.metadata.finalizers = None;
+    let (context, queue) = mock(vec![]);
+    reconcile_service(Arc::new(unrelated), context)
+        .await
+        .unwrap();
+
+    assert!(queue.lock().unwrap().is_empty());
+}

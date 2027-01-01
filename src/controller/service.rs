@@ -30,6 +30,10 @@ pub(super) async fn reconcile_service(
     service: Arc<Service>,
     context: Arc<Context>,
 ) -> Result<Action, ReconcileError> {
+    if !needs_reconciliation(&service) {
+        return Ok(Action::await_change());
+    }
+
     let _lock = context.serial.lock().await;
     let started = std::time::Instant::now();
     let result = service_inner(&service, &context).await;
@@ -539,6 +543,10 @@ pub(super) fn server_permitted(server: &Server, service: &ServiceRequest) -> boo
             .server_selector
             .as_ref()
             .is_none_or(|selector| selector.matches(server.labels()))
+}
+
+pub(super) fn needs_reconciliation(service: &Service) -> bool {
+    is_managed(service) || has_finalizer(service)
 }
 
 pub(super) fn is_managed(service: &Service) -> bool {

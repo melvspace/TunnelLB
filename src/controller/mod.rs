@@ -34,7 +34,7 @@ use cleanup::cleanup_publication;
 use health::serve_health;
 pub use publication::publication_id;
 use server::reconcile_server;
-use service::{is_managed, reconcile_service};
+use service::{is_managed, needs_reconciliation, reconcile_service};
 
 #[derive(Args, Clone, Debug)]
 pub struct Config {
@@ -139,11 +139,12 @@ pub async fn run(config: Config) -> Result<()> {
         .watches(
             Api::<EndpointSlice>::all(client.clone()),
             watcher::Config::default(),
-            |slice| {
-                slice
-                    .labels()
-                    .get("kubernetes.io/service-name")
-                    .map(|name| ObjectRef::new(name).within(&slice.namespace().unwrap_or_default()))
+            move |slice| {
+                let name = slice.labels().get("kubernetes.io/service-name")?;
+                let key = ObjectRef::new(name).within(&slice.namespace()?);
+                let service = service_cache.get(&key)?;
+
+                needs_reconciliation(&service).then_some(key)
             },
         )
         .watches(
@@ -266,20 +267,14 @@ async fn sweep_once(context: &Context) -> Result<()> {
         let Some(uid) = server.uid() else {
             continue;
         };
-        // Preserve reservation-only writes for live Services and every record
-        // whose remote cleanup has not completed.
-        let mut live: BTreeSet<_> = services
-            .items
+        // A remote operation requires a saved record. Under the controller
+        // lock a lease without a record is an interrupted local allocation,
+        // even if the Service still exists and now uses a different Server.
+        let live: BTreeSet<_> = records
             .iter()
-            .filter_map(ResourceExt::uid)
-            .map(|service_uid| publication_id(&service_uid, &uid))
+            .filter(|record| record.publication.server_uid == uid)
+            .map(|record| record.publication.id.clone())
             .collect();
-        live.extend(
-            records
-                .iter()
-                .filter(|r| r.publication.server_uid == uid)
-                .map(|r| r.publication.id.clone()),
-        );
 
         if context.store.gc_allocations(&uid, &live).await.is_err() {
             tracing::warn!(server = %server.name_any(), "Allocation cleanup will retry");

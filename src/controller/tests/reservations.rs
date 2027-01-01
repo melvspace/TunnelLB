@@ -137,3 +137,38 @@ fn restored_leases_use_the_granted_pair_even_if_current_policy_would_exclude_it(
         assert_eq!(ledger.allocate("new", &other, &server).unwrap(), 29000);
     }
 }
+
+#[tokio::test]
+async fn orphan_sweep_releases_pre_record_allocations_even_for_live_services() {
+    let record = record();
+    let service = service();
+    let server = assigned_server(&record);
+    let ledger = ledger_object(&record, record.publication.control_port);
+    let name = ledger["metadata"]["name"].as_str().unwrap();
+    let url = path("configmaps", name);
+    let (context, queue) = mock(vec![
+        Exchange::get(
+            "/api/v1/services".into(),
+            list("Service", vec![json!(service)]),
+        ),
+        Exchange::get(
+            "/apis/tunnellb.io/v1alpha1/servers".into(),
+            list("Server", vec![json!(server)]),
+        ),
+        Exchange::get(path("configmaps", ""), list("ConfigMap", vec![])),
+        Exchange::get(path("pods", ""), list("Pod", vec![])),
+        Exchange::get(url.clone(), ledger),
+        Exchange::inspect("PUT", url, 200, |body| {
+            let saved: Ledger =
+                serde_json::from_str(body["data"]["ledger.json"].as_str().unwrap()).unwrap();
+
+            assert!(saved.is_empty());
+            assert_eq!(body["metadata"]["resourceVersion"], "3");
+
+            body
+        }),
+    ]);
+    crate::controller::sweep_once(&context).await.unwrap();
+
+    assert!(queue.lock().unwrap().is_empty());
+}

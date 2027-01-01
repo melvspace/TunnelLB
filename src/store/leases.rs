@@ -114,8 +114,8 @@ impl Store {
         Ok(())
     }
 
-    /// The caller must derive live IDs from all current Services, including
-    /// allocations whose publication record was not saved before a crash.
+    /// Serialize with allocation and keep every saved publication, including
+    /// records whose host cleanup is still pending.
     pub async fn gc_allocations(
         &self,
         server_uid: &str,

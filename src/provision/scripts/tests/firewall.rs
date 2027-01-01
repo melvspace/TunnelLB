@@ -261,3 +261,24 @@ fn changed_external_profile_blocks_cleanup_without_releasing_its_claim() {
     host.success(remove_script(&request).unwrap());
     assert!(!rule.exists());
 }
+
+#[test]
+fn an_administrator_rule_using_the_profile_is_preserved_before_delete() {
+    let host = TestHost::new();
+    let request = request(Operation::Apply);
+    host.enroll(&request);
+    host.reserve(&request);
+    host.success(apply_script(&request).unwrap());
+    let rule = rule_path(&host, &request);
+    let managed = std::fs::read_to_string(&rule).unwrap();
+    let modified = managed.replace("tunnellb:", "admin:");
+    std::fs::write(&rule, &modified).unwrap();
+
+    host.failure(remove_script(&request).unwrap(), "firewall-cleanup");
+    assert_eq!(std::fs::read_to_string(&rule).unwrap(), modified);
+    assert!(host.path("state/claims/server-uid/pub-0123.claim").exists());
+
+    std::fs::write(&rule, managed).unwrap();
+    host.success(remove_script(&request).unwrap());
+    assert!(!rule.exists());
+}

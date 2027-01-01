@@ -61,6 +61,17 @@ sync_firewall_rules() {
     plain_file /etc/ufw/user.rules
     sync /etc/ufw/user.rules /etc/ufw
 }
+inspect_profile_rules() {
+    local rules line
+    rules=$(ufw show added 2>/dev/null) || fail firewall-inspection
+    managed_rule=no
+
+    while IFS= read -r line; do
+        [[ "$line" == *"$firewall_name"* ]] || continue
+        [ "$line" = "ufw allow $firewall_name comment '$firewall_tag'" ] || fail "$1"
+        managed_rule=yes
+    done <<< "$rules"
+}
 open_firewall() {
     firewall_paths
     inspect_firewall
@@ -75,16 +86,11 @@ open_firewall() {
     # It survives payload deletion and makes interrupted Apply/Remove retryable.
     persist_marker "$firewall_intent" "$firewall_profile"
     install_firewall_profile
-    local rules
-    rules=$(ufw show added 2>/dev/null) || fail firewall-inspection
-    # The application name distinguishes our rules from administrator port
-    # rules. Refuse changes to other rules using our profile. Append keeps
-    # administrator deny/limit rules ahead of this allow. Explicit IPv4 avoids
-    # opening an unrelated IPv6 endpoint.
-    if printf '%s\n' "$rules" | grep -F -- "$firewall_name" | grep -Fvx -- "ufw allow $firewall_name comment '$firewall_tag'" >/dev/null; then fail firewall-configuration; fi
+    # Keep administrator deny/limit rules ahead of our IPv4-only allow.
+    inspect_profile_rules firewall-configuration
     ufw allow in from 0.0.0.0/0 to any app "$firewall_name" comment "$firewall_tag" >/dev/null 2>&1 || fail firewall-configuration
-    rules=$(ufw show added 2>/dev/null) || fail firewall-inspection
-    printf '%s\n' "$rules" | grep -Fx -- "ufw allow $firewall_name comment '$firewall_tag'" >/dev/null || fail firewall-configuration
+    inspect_profile_rules firewall-configuration
+    [ "$managed_rule" = yes ] || fail firewall-configuration
     sync_firewall_rules
 }
 close_firewall() {
@@ -104,10 +110,16 @@ close_firewall() {
     # Validate owned profile content and restore an interrupted unlink before
     # cleanup, keeping the same preconditions across supported UFW versions.
     install_firewall_profile
-    ufw --force delete allow in from 0.0.0.0/0 to any app "$firewall_name" comment "$firewall_tag" >/dev/null 2>&1 || fail firewall-cleanup
-    local rules
-    rules=$(ufw show added 2>/dev/null) || fail firewall-inspection
-    if printf '%s\n' "$rules" | grep -F -- "$firewall_name" >/dev/null; then fail firewall-cleanup; fi
+    # UFW can match a delete by ports and profile even if the administrator
+    # changed its comment. Verify ownership before the first destructive call.
+    inspect_profile_rules firewall-cleanup
+
+    if [ "$managed_rule" = yes ]; then
+        ufw --force delete allow in from 0.0.0.0/0 to any app "$firewall_name" comment "$firewall_tag" >/dev/null 2>&1 || fail firewall-cleanup
+        inspect_profile_rules firewall-cleanup
+        [ "$managed_rule" = no ] || fail firewall-cleanup
+    fi
+
     sync_firewall_rules
     # Remove the external profile before its durable intent, never the reverse.
     rm -f -- "$firewall_file"

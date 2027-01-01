@@ -81,7 +81,11 @@ pub(super) async fn reserve_publication(
                 .control_exclusions(server, &record.publication)
                 .await?;
 
-            if exclusions.contains(&control_port) {
+            if !server.spec.control_port_range.accepts(
+                control_port,
+                record.publication.frp_metrics,
+                |port| !exclusions.contains(&port),
+            ) {
                 replace_reservation(record, context).await?;
 
                 return Ok(());

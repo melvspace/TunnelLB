@@ -158,32 +158,18 @@ fn valid_allocation(
 
     match allocation {
         Some(AllocationOutcome::Reserved { control_port }) => {
-            *control_port != 0
-                && *control_port != request.ssh_port
-                && request.reservation.as_ref().is_some_and(|reservation| {
-                    let range = reservation.control_port_range;
-                    (range.start..=range.end).contains(control_port)
-                        && !reservation.excluded_ports.contains(control_port)
-                        && request.publication.as_ref().is_some_and(|publication| {
-                            !publication.frp_metrics
-                                || control_port.checked_add(1).is_some_and(|metrics| {
-                                    metrics <= range.end
-                                        && metrics != request.ssh_port
-                                        && !reservation.excluded_ports.contains(&metrics)
-                                        && publication
-                                            .service
-                                            .ports
-                                            .iter()
-                                            .all(|port| port.port != metrics)
-                                })
-                        })
-                })
-                && request.publication.as_ref().is_some_and(|publication| {
-                    publication
-                        .service
-                        .ports
-                        .iter()
-                        .all(|port| port.port != *control_port)
+            let (Some(reservation), Some(publication)) =
+                (&request.reservation, &request.publication)
+            else {
+                return false;
+            };
+
+            reservation
+                .control_port_range
+                .accepts(*control_port, publication.frp_metrics, |port| {
+                    port != request.ssh_port
+                        && !reservation.excluded_ports.contains(&port)
+                        && publication.service.ports.iter().all(|p| p.port != port)
                 })
         }
 

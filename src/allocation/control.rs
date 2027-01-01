@@ -84,20 +84,10 @@ impl Ledger {
     ) -> Result<()> {
         let exclusions = self.control_exclusions(server, publication)?;
         let range = server.spec.control_port_range;
+        let available = |port| !exclusions.contains(&port);
         ensure!(
-            control_port != 0 && (range.start..=range.end).contains(&control_port),
-            "selected TCP control port {control_port} is outside the Server range"
-        );
-        ensure!(
-            !publication.frp_metrics
-                || control_port.checked_add(1).is_some_and(|metrics| {
-                    metrics <= range.end && !exclusions.contains(&metrics)
-                }),
-            "selected monitoring port is unavailable"
-        );
-        ensure!(
-            !exclusions.contains(&control_port),
-            "selected TCP control port {control_port} is already allocated or reserved"
+            range.accepts(control_port, publication.frp_metrics, available),
+            "selected control or monitoring port is outside the range, allocated or reserved"
         );
         let allocation = self
             .allocations

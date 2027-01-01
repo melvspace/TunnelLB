@@ -20,7 +20,19 @@ fn server_error(message: impl Into<String>) -> anyhow::Error {
 /// `allow_private` is an explicit test-environment option, not permission to use
 /// a Kubernetes Node. The caller must supply the complete current Node list.
 pub fn validate_server(server: &Server, nodes: &[Node], allow_private: bool) -> Result<Ipv4Addr> {
+    if server
+        .metadata
+        .name
+        .as_ref()
+        .is_none_or(|name| name.is_empty() || name.len() > 63)
+    {
+        return Err(server_error(
+            "Server names must fit in a Kubernetes label value (1 to 63 characters)",
+        ));
+    }
+
     let spec = &server.spec;
+
     let address: Ipv4Addr = spec
         .address
         .parse()

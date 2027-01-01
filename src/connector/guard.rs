@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 use super::{GUARD_MARKER, bounded_file, remove_marker};
-use crate::api::{Protocol, Publication};
+use crate::api::{MAX_GUARD_DESTINATIONS, Protocol, Publication};
 
 #[cfg(test)]
 #[path = "guard_tests.rs"]
@@ -93,8 +93,8 @@ impl GuardConfig {
             "guard allowlist must not be empty"
         );
         ensure!(
-            self.allowed.len() <= 1024,
-            "guard allowlist exceeds 1024 entries"
+            self.allowed.len() <= MAX_GUARD_DESTINATIONS,
+            "guard allowlist exceeds {MAX_GUARD_DESTINATIONS} entries"
         );
 
         for destination in &self.allowed {

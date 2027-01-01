@@ -103,7 +103,7 @@ impl Registrations {
             .and_then(toml::Value::as_array)
             .context("FRP configuration has no proxies")?;
         ensure!(
-            !proxies.is_empty() && proxies.len() <= 1024,
+            !proxies.is_empty() && proxies.len() <= crate::api::MAX_PUBLIC_PORTS,
             "invalid proxy count"
         );
 

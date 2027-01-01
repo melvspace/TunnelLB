@@ -288,3 +288,28 @@ fn invalid_server_selectors_are_invalid_services() {
         );
     }
 }
+
+#[test]
+fn publications_must_fit_the_connector_guard_and_server_label() {
+    let mut value = service_value();
+    let ports: Vec<_> = (1..=MAX_PUBLIC_PORTS)
+        .map(|number| json!({"name": format!("p-{number}"), "port": number}))
+        .collect();
+    value["spec"]["ports"] = json!(ports);
+    assert!(request_with(value.clone()).is_ok());
+
+    value["spec"]["ports"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "another", "port": 55555}));
+    assert!(
+        request_with(value)
+            .unwrap_err()
+            .to_string()
+            .contains("at most")
+    );
+
+    let mut value = service_value();
+    value["metadata"]["annotations"] = json!({SERVERS: format!("a.{}", "b".repeat(62))});
+    assert!(request_with(value).is_err());
+}

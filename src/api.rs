@@ -4,6 +4,10 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+// A connector needs one guard destination per Service port plus its control socket.
+pub(crate) const MAX_GUARD_DESTINATIONS: usize = 1024;
+pub(crate) const MAX_PUBLIC_PORTS: usize = MAX_GUARD_DESTINATIONS - 1;
+
 pub const GROUP: &str = "tunnellb.io";
 pub const CLASS: &str = "tunnellb.io/edge";
 pub const FINALIZER: &str = "tunnellb.io/cleanup";
@@ -59,7 +63,7 @@ fn default_key() -> String {
     "ssh-privatekey".into()
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct PortRange {
     pub start: u16,
     pub end: u16,
@@ -71,6 +75,20 @@ impl Default for PortRange {
             start: 20000,
             end: 29999,
         }
+    }
+}
+
+impl PortRange {
+    pub(crate) fn accepts(
+        self,
+        control: u16,
+        metrics: bool,
+        available: impl Fn(u16) -> bool,
+    ) -> bool {
+        control != 0
+            && (self.start..=self.end).contains(&control)
+            && available(control)
+            && (!metrics || (control < self.end && available(control + 1)))
     }
 }
 

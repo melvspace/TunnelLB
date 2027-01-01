@@ -218,3 +218,22 @@ fn other_operations_accept_legacy_results_and_reject_every_allocation_kind() {
         ));
     }
 }
+
+#[test]
+fn a_monitoring_port_must_fit_the_same_reservation_policy_as_control() {
+    let mut request = reservation_request();
+    request.publication.as_mut().unwrap().frp_metrics = true;
+    request.ssh_port = 20007;
+
+    for control in [20003, 20006, 20010] {
+        assert_invalid(completion(
+            &request,
+            json!({"kind": "reserved", "controlPort": control}),
+        ));
+    }
+
+    assert!(matches!(
+        completion(&request, json!({"kind": "reserved", "controlPort": 20008}),),
+        State::Complete(_),
+    ));
+}

@@ -6,7 +6,9 @@ use k8s_openapi::{
     apimachinery::pkg::util::intstr::IntOrString,
 };
 
-use crate::api::{CLASS, ENABLED_LABEL, Protocol, ProxyProtocol, PublishedPort, ServiceRequest};
+use crate::api::{
+    CLASS, ENABLED_LABEL, MAX_PUBLIC_PORTS, Protocol, ProxyProtocol, PublishedPort, ServiceRequest,
+};
 
 use super::{
     ValidationError,
@@ -99,6 +101,13 @@ pub(super) fn request_from_service(service: &Service) -> Result<ServiceRequest> 
         .as_ref()
         .filter(|p| !p.is_empty())
         .ok_or_else(|| service_error("at least one Service port is required"))?;
+
+    if service_ports.len() > MAX_PUBLIC_PORTS {
+        return Err(service_error(format!(
+            "a publication supports at most {MAX_PUBLIC_PORTS} Service ports",
+        )));
+    }
+
     let mut ports = published_ports(service_ports)?;
 
     let annotations = service.metadata.annotations.as_ref();
@@ -109,9 +118,9 @@ pub(super) fn request_from_service(service: &Service) -> Result<ServiceRequest> 
         let mut seen = BTreeSet::new();
 
         for item in value.split(',').map(str::trim) {
-            if !dns_subdomain(item) || !seen.insert(item) {
+            if item.len() > 63 || !dns_subdomain(item) || !seen.insert(item) {
                 return Err(service_error(format!(
-                    "{SERVERS} must contain unique, nonempty Server names"
+                    "{SERVERS} must contain unique Server names of at most 63 characters"
                 )));
             }
 

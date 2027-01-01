@@ -186,3 +186,13 @@ fn server_control_range_and_reservations_are_checked() {
 
     assert!(validate_server(&m, &[], false).is_ok());
 }
+
+#[test]
+fn a_server_name_must_fit_its_ownership_label() {
+    let mut target = server();
+    target.metadata.name = Some(format!("a.{}", "b".repeat(61)));
+    assert!(validate_server(&target, &[], false).is_ok());
+
+    target.metadata.name = Some(format!("a.{}", "b".repeat(62)));
+    assert!(validate_server(&target, &[], false).is_err());
+}

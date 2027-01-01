@@ -202,11 +202,12 @@ fn assert_invalid(publication: &Publication) {
 
 #[test]
 fn rejects_empty_zero_duplicate_control_ports_and_udp_v1() {
-    let invalid_cases: [fn(&mut Publication); 6] = [
+    let invalid_cases: [fn(&mut Publication); 7] = [
         |p| p.service.ports.clear(),
         |p| p.control_port = 0,
         |p| p.service.ports[0].port = 0,
         |p| p.service.ports[0].port = p.control_port,
+        |p| p.service.ports[1].port = p.control_port,
         |p| p.service.ports.push(p.service.ports[0].clone()),
         |p| p.service.ports[1].proxy_protocol = ProxyProtocol::V1,
     ];
@@ -220,7 +221,7 @@ fn rejects_empty_zero_duplicate_control_ports_and_udp_v1() {
 
 #[test]
 fn accepts_port_boundaries_and_different_protocols_on_the_same_port() {
-    for (control, tcp, udp) in [(u16::MAX, 1, 1), (1, u16::MAX, u16::MAX), (1, u16::MAX, 1)] {
+    for (control, tcp, udp) in [(u16::MAX, 1, 1), (1, u16::MAX, u16::MAX), (1, u16::MAX, 2)] {
         let mut publication = publication();
         publication.control_port = control;
         publication.service.ports[0].port = tcp;

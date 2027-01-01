@@ -222,8 +222,8 @@ fn validate_publication(publication: &Publication) -> Result<()> {
         );
         ensure!(port.port != 0, "public ports must be nonzero");
         ensure!(
-            port.protocol != Protocol::Tcp || port.port != publication.control_port,
-            "public TCP ports must not overlap the reserved TCP control port"
+            port.port != publication.control_port,
+            "public ports must not overlap the reserved TCP control port"
         );
         ensure!(
             ports.insert((port.protocol, port.port)),

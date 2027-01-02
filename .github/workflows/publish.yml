@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release-tag:
-        description: Existing release tag to rebuild (vX.Y.Z or chart-vX.Y.Z)
+        description: Existing release tag to rebuild (vX.Y.Z)
         required: true
         type: string
 
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   checks:
-    if: startsWith(inputs.release-tag || github.event.release.tag_name, 'v') || startsWith(inputs.release-tag || github.event.release.tag_name, 'chart-v')
+    if: startsWith(inputs.release-tag || github.event.release.tag_name, 'v')
     uses: ./.github/workflows/ci.yml
     with:
       release-tag: ${{ inputs.release-tag || github.event.release.tag_name }}
@@ -36,8 +36,8 @@ jobs:
       release-tag: ${{ inputs.release-tag || github.event.release.tag_name }}
 
   chart:
-    if: startsWith(inputs.release-tag || github.event.release.tag_name, 'chart-v')
-    needs: checks
+    if: startsWith(inputs.release-tag || github.event.release.tag_name, 'v')
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -55,14 +55,17 @@ jobs:
         with:
           version: v4.3.1
 
-      - name: Verify release tag matches the chart version
+      - name: Verify release tag matches chart versions
         env:
           RELEASE_TAG: ${{ inputs.release-tag || github.event.release.tag_name }}
         run: |
-          chart_version="$(helm show chart charts/tunnellb | awk '$1 == "version:" { print $2 }')"
+          expected="${RELEASE_TAG#v}"
+          chart_version="$(helm show chart charts/tunnellb | awk '$1 == "version:" { gsub(/"/, "", $2); print $2 }')"
+          app_version="$(helm show chart charts/tunnellb | awk '$1 == "appVersion:" { gsub(/"/, "", $2); print $2 }')"
+          image_tag="$(helm show values charts/tunnellb | awk '$1 == "tag:" { gsub(/"/, "", $2); print $2; exit }')"
 
-          if [[ "$RELEASE_TAG" != "chart-v$chart_version" ]]; then
-            echo "Release tag must be chart-v<Chart.yaml version>" >&2
+          if [[ "$chart_version" != "$expected" || "$app_version" != "$expected" || "$image_tag" != "$expected" ]]; then
+            echo "Expected Chart.yaml version ($chart_version), appVersion ($app_version), and values.yaml image.tag ($image_tag) to match $expected" >&2
             exit 1
           fi
 
@@ -80,7 +83,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release-tag || github.event.release.tag_name }}
         run: |
-          helm push "$RUNNER_TEMP/charts/tunnellb-${RELEASE_TAG#chart-v}.tgz" \
+          helm push "$RUNNER_TEMP/charts/tunnellb-${RELEASE_TAG#v}.tgz" \
             "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
 
       - name: Log out of GitHub Container Registry

@@ -20,9 +20,8 @@ Use a namespace that only TunnelLB uses.
 If the namespace is already present, add `--set createNamespace=false` to the Helm command.
 The admission policy of this namespace must let init containers use `NET_ADMIN`.
 
-Select a chart version from [GitHub Releases](https://github.com/melvspace/TunnelLB/releases).
-Chart releases use `chart-vX.Y.Z` tags and have their own versions.
-Replace `X.Y.Z` with the chart version number without `chart-v`.
+Select a version from [GitHub Releases](https://github.com/melvspace/TunnelLB/releases).
+Replace `X.Y.Z` with the version number without `v`.
 
 ```bash
 helm upgrade --install tunnellb oci://ghcr.io/melvspace/charts/tunnellb \
@@ -241,15 +240,10 @@ If TunnelLB cannot connect to a server, removal waits until the connection is av
 
 ## Releases
 
-Release Please opens separate release PRs for the application and Helm chart.
-Application tags use `vX.Y.Z` and publish the container image.
-Chart tags use `chart-vX.Y.Z` and publish the Helm chart.
-Changes only under `charts/tunnellb` do not trigger an application release.
-
-To use a new image by default, wait for the image to be published.
-Then update `appVersion` in `charts/tunnellb/Chart.yaml` and `image.tag` in
-`charts/tunnellb/values.yaml` together, using a `fix(chart):` or `feat(chart):` commit.
-Release Please bumps the chart's `version` independently.
+Release Please maintains a single release PR that versions the application and
+Helm chart together.
+Merging it creates a `vX.Y.Z` release, which publishes the container image and
+then the Helm chart with matching `version`, `appVersion`, and `image.tag`.
 
 ## Prometheus telemetry
 

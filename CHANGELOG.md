@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/melvspace/TunnelLB/compare/v0.4.0...v0.4.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **chart:** sync chart versions and unify releases ([7b45a34](https://github.com/melvspace/TunnelLB/commit/7b45a34fd43c21fbf0e62b64bf45a6c81cd9b510))
+
 ## [0.4.0](https://github.com/melvspace/TunnelLB/compare/v0.3.0...v0.4.0) (2027-01-01)
 
 
